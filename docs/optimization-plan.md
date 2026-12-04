@@ -1,6 +1,6 @@
 # Chronexa optimization plan
 
-Updated 2026-12-04. Priority: reduce server resource usage first, then improve employee and administrator device performance. Preserve tracking accuracy, offline work, access controls and configured monitoring coverage.
+Updated 2026-12-05. Priority: reduce server resource usage first, then improve employee and administrator device performance. Preserve tracking accuracy, offline work, access controls and configured monitoring coverage.
 
 ## Implementation status: 1.2.24 working tree
 
@@ -14,7 +14,9 @@ The synthetic local storage experiment in `storage-benchmark.json` reduced check
 
 Migration: the new `MacroBex1/chronexa` project is deployed with root `server`, commit `a57361c`, server version 1.2.24. All 21 curated variables were saved as Secret values in Production only and verified in the settings UI. The existing `chronexa-psi.vercel.app` hostname now belongs to the new project; its version endpoint returns 200/1.2.24 and protected task/batch routes reject unauthenticated requests with 401 when the client version is supplied. The optional `mirrorHash` schema migration was included in the successful production build. The shared database/storage are retained. The old project retains its other hostname for rollback.
 
-Release gates: the OS compatibility commit `c362856` was pushed, but its Vercel deployment is blocked and the currently signed-in accounts cannot view that project. Its payload/query savings and attendance metadata must not be described as active in production yet. Android release build/lint passed in CI; the first emulator run found stale single-upload and unauthenticated/incomplete-policy fixtures, now being updated while retaining lifecycle assertions. Windows 1.2.24 installer packaging and the real Windows encryption check passed. Client 1.2.24 has not been published; the server still advertises installed release 1.2.23.
+Release verification, December 5: OS compatibility commit `c362856` is Ready in production (`HfktmXV1ghk7F3jtbz5rJbAyGomh`) at `os.macrobex.com`. Restoring the project owner's GitHub login connection resolved the private-repository deployment attribution block. An authenticated read using the existing app credentials verified lean task summaries and current attendance revision metadata; the production database has the `mirrorHash` column. No employee data or credentials were included in the verification output.
+
+Chronexa 1.2.24 is published at https://github.com/the-shr/chronexa/releases/tag/v1.2.24 with Windows/Android binaries, update manifests and SHA-256 lists. CI run `47375190344` tested commit `297bd20`: Android build, lint and all four emulator tests passed. Updated fixtures exercise the batch endpoint and authenticated attendance policy while retaining capture, lock, offline retry and crash-recovery assertions; timer encryption is now checked against the actual checkpoint file after clearing the in-memory cache. Windows packaging and real OS encryption checks passed. The APK signature matches 1.2.23. Uploaded Windows/APK files were downloaded and their hashes verified before publication. Release discovery uses a short cache; server endpoint checks follow publication.
 
 ## Scope and evidence
 

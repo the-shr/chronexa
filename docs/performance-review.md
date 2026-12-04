@@ -2,7 +2,7 @@
 
 Reviewed 2026-11-21. Changes are local; no production deployment or client release has been made.
 
-December 4 rollout update: the optimized Chronexa server 1.2.24 is deployed in `MacroBex1/chronexa` and serves the existing `chronexa-psi.vercel.app` hostname. Client release and OS compatibility deployment are still gated; see `optimization-plan.md` for current status. The no-migration statement below applies to the attendance cache only; 1.2.24 adds the optional session mirror acknowledgement column.
+December 5 rollout update: the optimized Chronexa server 1.2.24 is deployed in `MacroBex1/chronexa` and serves the existing `chronexa-psi.vercel.app` hostname. OS compatibility changes are live at `os.macrobex.com`, and client 1.2.24 is published after successful build/lint/emulator checks; see `optimization-plan.md` for verification and remaining optimization work. The no-migration statement below applies to the attendance cache only; 1.2.24 adds the optional session mirror acknowledgement column.
 
 ## Attendance cache behavior
 
