@@ -17,7 +17,7 @@ public class TrackingTest {
   JSONObject row=new JSONObject().put("id","automatic-sync-test").put("startedAt",TrackingService.iso(System.currentTimeMillis())).put("endedAt",TrackingService.iso(System.currentTimeMillis())).put("activeSeconds",17).put("idleSeconds",0);
   TrackingService.enqueue(c,row);Store.save(c,"account",new JSONObject().put("token","test-only"));
   java.util.concurrent.atomic.AtomicBoolean offline=new java.util.concurrent.atomic.AtomicBoolean(true);java.util.concurrent.atomic.AtomicInteger sent=new java.util.concurrent.atomic.AtomicInteger();
-  Api.testTransport=(path,method,body)->{if(path.equals("/api/agent/sessions")){if(offline.get())throw new java.io.IOException("Test connection unavailable");assertEquals("automatic-sync-test",body.getString("id"));sent.incrementAndGet();}return new JSONObject();};
+  Api.testTransport=(path,method,body)->{if(path.equals("/api/agent/sessions/batch")){if(offline.get())throw new java.io.IOException("Test connection unavailable");JSONArray sessions=body.getJSONArray("sessions"),results=new JSONArray();assertEquals(1,sessions.length());assertEquals("automatic-sync-test",sessions.getJSONObject(0).getString("id"));sent.incrementAndGet();results.put(new JSONObject().put("id","automatic-sync-test").put("ok",true).put("status",200));return new JSONObject().put("results",results);}return new JSONObject();};
   try{
    SyncWorker worker=androidx.work.testing.TestListenableWorkerBuilder.from(c,SyncWorker.class).build();
    assertEquals(androidx.work.ListenableWorker.Result.retry(),worker.doWork());assertEquals(1,TrackingService.pending(c));assertFalse(TrackingService.isRunning());
@@ -40,7 +40,9 @@ public class TrackingTest {
   Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();Store.save(c,"account",new JSONObject());Store.save(c,"history",new JSONObject());
   JSONObject session=new JSONObject().put("id","offline-recovery-test").put("startedAt","2026-10-24T01:00:00Z").put("activeSeconds",17);
   Store.save(c,"timer",new JSONObject().put("running",true).put("session",session).put("checkpoint","2026-10-24T01:00:17Z"));
-  String raw=c.getSharedPreferences("private",0).getString("timer","");assertFalse(raw.contains("offline-recovery-test"));
+  File checkpoint=new File(c.getFilesDir(),"timer-checkpoint");assertTrue("Timer uses its own durable file",checkpoint.exists());String raw=new String(java.nio.file.Files.readAllBytes(checkpoint.toPath()),"UTF-8");assertFalse(raw.contains("offline-recovery-test"));
+  for(String field:new String[]{"encodedCache","decodedCache"}){java.lang.reflect.Field cache=Store.class.getDeclaredField(field);cache.setAccessible(true);((java.util.Map<?,?>)cache.get(null)).clear();}
+  assertEquals("offline-recovery-test",Store.read(c,"timer").getJSONObject("session").getString("id"));
   TrackingService.recover(c);JSONObject recovered=TrackingService.status(c);assertFalse(recovered.getBoolean("running"));assertEquals(17,recovered.getJSONObject("session").getInt("activeSeconds"));assertEquals("2026-10-24T01:00:17Z",recovered.getJSONObject("session").getString("endedAt"));
   TrackingService.enqueue(c,recovered.getJSONObject("session"));assertEquals("Retry must coalesce the local history entry",1,Store.read(c,"history").getJSONArray("sessions").length());
   Store.save(c,"queue",new JSONObject().put("sessions",new JSONArray()));Store.save(c,"timer",new JSONObject());
@@ -48,12 +50,14 @@ public class TrackingTest {
  @Test public void projectionCapturesAndLockPauses()throws Exception{
   var instrumentation=InstrumentationRegistry.getInstrumentation();Context c=instrumentation.getTargetContext();Store.save(c,"account",new JSONObject());Store.save(c,"timer",new JSONObject());Store.save(c,"queue",new JSONObject().put("sessions",new JSONArray()));
   Store.save(c,"policy",new JSONObject("{\"version\":\"test\",\"screenshots\":{\"enabled\":true,\"intervalMinutes\":1,\"quality\":65},\"recording\":{\"enabled\":true,\"mode\":\"interval\",\"intervalMinutes\":10,\"durationSeconds\":3}}"));
+  JSONObject configuredPolicy=Store.read(c,"policy");configuredPolicy.put("work",new JSONObject().put("officeStart","00:00").put("officeEnd","23:59"));Store.save(c,"policy",configuredPolicy);
+  Store.save(c,"account",new JSONObject().put("token","test-only"));
   if(Build.VERSION.SDK_INT>=33)instrumentation.getUiAutomation().grantRuntimePermission(c.getPackageName(),android.Manifest.permission.POST_NOTIFICATIONS);
-  MainActivity activity=(MainActivity)instrumentation.startActivitySync(new Intent(c,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
   Api.testTransport=(path,method,body)->{
    if(path.equals("/api/agent/attendance"))return new JSONObject().put("recentPunches",new JSONArray().put(new JSONObject().put("checkedInAt",TrackingService.iso(System.currentTimeMillis()))));
    return new JSONObject();
   };
+  MainActivity activity=(MainActivity)instrumentation.startActivitySync(new Intent(c,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
   JSONObject policy=Store.read(c,"policy");
   instrumentation.runOnMainSync(()->{try{
    activity.startRequest="test";

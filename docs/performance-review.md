@@ -2,6 +2,8 @@
 
 Reviewed 2026-11-21. Changes are local; no production deployment or client release has been made.
 
+December 4 rollout update: the optimized Chronexa server 1.2.24 is deployed in `MacroBex1/chronexa` and serves the existing `chronexa-psi.vercel.app` hostname. Client release and OS compatibility deployment are still gated; see `optimization-plan.md` for current status. The no-migration statement below applies to the attendance cache only; 1.2.24 adds the optional session mirror acknowledgement column.
+
 ## Attendance cache behavior
 
 Successful check-ins are scoped to account, duty schedule and shift start. Ordinary focus/resume uses the local confirmation. Single daytime shifts cover breaks/overtime until the day changes; multiple shifts require confirmation at the next shift start. Overnight shifts retain their own duty period across midnight.

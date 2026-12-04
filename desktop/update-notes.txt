@@ -1,1 +1,1 @@
-Chronexa now verifies attendance before showing the check-in button. Reopening the app no longer asks you to check in again while your current duty period is being verified.
+Chronexa reduces repeated sync requests and local history writes, batches session uploads, limits media cache memory, and preserves pending work during outages. Refresh shortcuts now update the current view without restarting the app. Tracking timing, capture completion, and attendance verification have also been hardened.

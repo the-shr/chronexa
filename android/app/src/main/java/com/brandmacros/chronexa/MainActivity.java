@@ -169,7 +169,6 @@ public class MainActivity extends Activity {
    long attendanceVersion=AttendanceProof.begin(false);
    if(attendance==null)attendance=Api.json(this,"/api/agent/attendance","GET",null);
    if(!checkedInForPeriod(attendance,policy))throw new Exception("Check in for this duty period before starting or resuming work.");
-   if(!checkedInForPeriod(attendance,policy))throw new Exception("Check-in was not recorded for this duty period. Please retry.");
    if(!token.equals(Store.read(this,"account").optString("token")))throw new Exception("Account changed. Please retry.");
    if(attendanceVersion!=AttendanceProof.current())throw new Exception("Attendance changed while verifying. Please try again.");
    if(!confirmed)AttendanceProof.save(this,token,policy,attendance,attendanceVersion);
