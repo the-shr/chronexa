@@ -13,15 +13,16 @@ function harness(thresholdMinutes = 5, now = '2026-10-12T10:00:00+06:00') {
   const dayKey = (date) => new Date(new Date(date || clock.now).getTime() + 6 * 3600000).toISOString().slice(0, 10);
   const load = (file, mocks) => {
     const module = { exports: {} };
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'desktop/electron/lib', file), 'utf8'), { module, require: (id) => mocks[id] || require(id), Date: ClockDate, structuredClone, Buffer, setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {} });
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'desktop/electron/lib', file), 'utf8'), { module, require: (id) => mocks[id] || require(id.startsWith('.') ? path.resolve(__dirname, 'desktop/electron/lib', id) : id), Date: ClockDate, structuredClone, Buffer, setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {} });
     return module.exports;
   };
-  const db = load('db.js', { './paths': { sessionsFile: () => 'sessions', screenshotsFile: () => 'shots', recordingsFile: () => 'clips', outboxFile: () => 'outbox' }, './jsonstore': { JsonStore: Store }, './workday': { dayBounds: (date) => { const start = Date.parse(`${dayKey(date)}T00:00:00+06:00`); return [start, start + 86400000]; } } });
+  const db = load('db.js', { './paths': { sessionsFile: () => 'sessions', screenshotsFile: () => 'shots', recordingsFile: () => 'clips', outboxFile: () => 'outbox' }, './jsonstore': { JsonStore: Store }, './row-journal': { RowJournal: Store }, './workday': { dayBounds: (date) => { const start = Date.parse(`${dayKey(date)}T00:00:00+06:00`); return [start, start + 86400000]; } } });
   db.init();
   const cfg = { idle: { enabled: true, thresholdMinutes, warningEnabled: true, warningCountdownSeconds: 60, onTimeout: 'pause', countIdleAsWork: false }, screenshots: { enabled: false, intervalMinutes: 10 } };
-  const tracker = load('tracker.js', { electron: { powerMonitor: { getSystemIdleTime: () => clock.idle } }, './settings': { get: () => cfg }, './update-policy': { assertAllowed() {} }, './workday': { dayKey }, './screenshots': {}, './db': db, './log': { info() {}, error() {} } });
+  const tracker = load('tracker.js', { 'node:perf_hooks': { performance: { now: () => clock.now } }, electron: { powerMonitor: { getSystemIdleTime: () => clock.idle } }, './settings': { get: () => cfg }, './update-policy': { assertAllowed() {} }, './workday': { dayKey }, './screenshots': {}, './db': db, './log': { info() {}, error() {} } });
   tracker.start();
   const sync = load('sync.js', { './db': db, './update-policy': { snapshot: () => ({ blocked: false }) }, './auth': { isSignedIn: () => true }, './settings': { get: () => ({ sync: { enabled: true }, ...cfg }) }, './recorder': {}, './log': { info() {}, warn() {}, error() {} } });
+  sync.pushSessions = async () => null; // Exercise compatibility with the legacy single-session endpoint.
   return { tracker, db, cfg, clock, sync, tick: () => { clock.now += 1000; tracker.tick(); } };
 }
 for (const [active, threshold] of [[600, 4], [480, 5]]) {

@@ -15,5 +15,5 @@ export async function GET(request) {
   const device = await deviceFromRequest(request);
   if (!device) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
-  return Response.json(await effectivePolicy(device.userId));
+  return Response.json(await effectivePolicy(device.userId, device.user.overrides));
 }

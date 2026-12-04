@@ -10,7 +10,6 @@ const settings = require('./settings');
 const recorder = require('./recorder');
 const log = require('./log');
 
-const MAX_ATTEMPTS = 8;
 const BATCH = 10;
 
 /**
@@ -23,6 +22,9 @@ class Sync extends EventEmitter {
     super();
     this.timer = null;
     this.running = false;
+    this.failures = 0;
+    this.nextAttemptAt = 0;
+    this.lastOwner = null;
     this.lastResult = { at: null, ok: null, pending: 0, error: null };
   }
 
@@ -46,6 +48,9 @@ class Sync extends EventEmitter {
   async run() {
     const cfg = settings.get().sync;
     if (this.running || !cfg.enabled) return this.status();
+    const owner = `${cfg.serverUrl || ''}:${auth.get?.().token || ''}`;
+    if (this.lastOwner !== owner) { this.lastOwner = owner; this.nextAttemptAt = 0; this.failures = 0; }
+    if (Date.now() < this.nextAttemptAt) return this.status();
     if (require('./update-policy').snapshot().blocked) return this.status();
     if (!auth.isSignedIn()) {
       this.lastResult = { at: new Date().toISOString(), ok: false, error: 'Not signed in' };
@@ -62,20 +67,26 @@ class Sync extends EventEmitter {
     this.running = true;
     const done = [];
     const failed = [];
+    let uploadedTasks = 0;
     try {
       // A midnight segment is not final until the current presence check resolves.
-      const pending = db.peekOutbox(999999).filter((item) => !(item.type === 'session' && item.payload.endedAt && item.payload.pendingIdleSeconds > 0)).sort((a, b) => (a.type === 'session' ? 0 : 1) - (b.type === 'session' ? 0 : 1) || a.attempts - b.attempts).slice(0, BATCH);
+      const ready = db.peekOutbox(999999).filter((item) => (item.nextAttemptAt || 0) <= Date.now() && !(item.type === 'session' && item.payload.endedAt && item.payload.pendingIdleSeconds > 0));
+      const sessions = ready.filter(item => item.type === 'session');
+      const other = ready.filter(item => item.type !== 'session');
+      const pending = [...sessions.slice(0, other.length ? BATCH - 2 : BATCH), ...other.slice(0, sessions.length ? 2 : BATCH)];
+      const sessionBatch = pending.filter(item => item.type === 'session');
+      const batched = sessionBatch.length > 1 ? await this.pushSessions(sessionBatch.map(item => item.payload)) : null;
       for (const item of pending) {
-        if (item.attempts >= MAX_ATTEMPTS && item.type !== 'session') {
-          log.warn('sync: giving up on', item.id);
-          done.push(item.id);
-          continue;
-        }
+        if (`${settings.get().sync.serverUrl || ''}:${auth.get?.().token || ''}` !== owner) break;
         try {
-          if (item.type === 'session') await this.pushSession(item.payload);
+          if (item.type === 'session' && batched) {
+            const result = batched.find(result => result.id === item.payload.id);
+            if (!result?.ok) throw new Error(result?.error || 'Session batch failed');
+            this.markSession(item.payload);
+          } else if (item.type === 'session') await this.pushSession(item.payload);
           else if (item.type === 'screenshot') await this.pushScreenshot(item.payload.id);
           else if (item.type === 'recording') await this.pushRecording(item.payload.id);
-          else if (item.type === 'task') await this.pushTask(item.payload);
+          else if (item.type === 'task') { await this.pushTask(item.payload); uploadedTasks++; }
           else if (['task-add', 'task-delete', 'task-order'].includes(item.type)) {
             log.info('sync: dropping retired local task operation', item.id);
           }
@@ -83,17 +94,29 @@ class Sync extends EventEmitter {
         } catch (err) {
           log.warn('sync: item failed', item.id, err.message);
           failed.push(item.id);
+          if (!auth.isSignedIn() || err.retryAfter || /\b(402|429|5\d\d)\b|fetch|network|timeout|abort/i.test(err.message)) {
+            this.nextAttemptAt = Math.max(this.nextAttemptAt, Date.now() + (err.retryAfter || 30) * 1000);
+            break;
+          }
         }
       }
+      if (`${settings.get().sync.serverUrl || ''}:${auth.get?.().token || ''}` !== owner) return this.status();
       db.dropOutbox(done);
       db.bumpAttempts(failed);
+      if (failed.length) {
+        this.failures++;
+        this.nextAttemptAt = Math.max(this.nextAttemptAt, Date.now() + Math.min(900000, 30000 * 2 ** Math.min(this.failures - 1, 5)) * (0.8 + Math.random() * 0.4));
+      } else { this.failures = 0; this.nextAttemptAt = 0; }
       this.lastResult = {
         at: new Date().toISOString(),
         ok: failed.length === 0,
+        uploadedTasks,
         error: failed.length ? `${failed.length} item(s) failed` : null,
       };
     } catch (err) {
       log.error('sync: run failed', err);
+      this.failures++;
+      this.nextAttemptAt = Date.now() + Math.min(900000, 30000 * 2 ** Math.min(this.failures - 1, 5));
       this.lastResult = { at: new Date().toISOString(), ok: false, error: err.message };
     } finally {
       this.running = false;
@@ -121,10 +144,16 @@ class Sync extends EventEmitter {
       auth.markExpired(`${what} refused`);
       throw new Error('Your session has expired.');
     }
-    if (!res.ok) throw new Error(`${what} ${res.status}`);
+    if (!res.ok) {
+      const error = new Error(`${what} ${res.status}`);
+      const retry = res.headers?.get('retry-after');
+      if (retry) error.retryAfter = Math.max(1, Math.min(3600, Number(retry) || (Date.parse(retry) - Date.now()) / 1000 || 30));
+      throw error;
+    }
   }
 
   async pushSession(session) {
+    const token = auth.get?.().token;
     const res = await fetch(`${this.base()}/api/agent/sessions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...auth.authHeaders() },
@@ -132,23 +161,50 @@ class Sync extends EventEmitter {
       signal: AbortSignal.timeout(15000),
     });
     this.guard(res, 'sessions');
+    this.assertOwner(token);
+    this.markSession(session);
+  }
+
+  assertOwner(token) {
+    if (auth.get && (auth.get().token !== token || !auth.isSignedIn())) throw new Error('Account changed during upload');
+  }
+
+  markSession(session) {
     const current = db.getSession(session.id);
     if (current && current.activeSeconds === session.activeSeconds && current.idleSeconds === session.idleSeconds && current.endedAt === session.endedAt) db.upsertSession({ ...current, synced: true });
   }
 
+  async pushSessions(sessions) {
+    const token = auth.get?.().token;
+    const res = await fetch(`${this.base()}/api/agent/sessions/batch`, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...auth.authHeaders() },
+      body: JSON.stringify({ sessions }), signal: AbortSignal.timeout(60000),
+    });
+    if (res.status === 404) return null; // Older server during rollout.
+    this.guard(res, 'sessions');
+    this.assertOwner(token);
+    const data = await res.json();
+    if (!Array.isArray(data.results)) throw new Error('Invalid session batch response');
+    return data.results;
+  }
+
   async pushTask({ id, status, completionNote, delayReason }) {
+    const token = auth.get?.().token;
     const canonicalId = String(id).replace(/^bmos:/, '');
     const res = await fetch(`${this.base()}/api/agent/tasks/${encodeURIComponent(canonicalId)}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json', ...auth.authHeaders() },
       body: JSON.stringify({ status, completionNote, delayReason }),
+      signal: AbortSignal.timeout(15000),
     });
     // A task deleted by the admin is not a failure worth retrying forever.
     if (res.status === 404) return;
     this.guard(res, 'tasks');
+    this.assertOwner(token);
   }
 
   async pushScreenshot(id) {
+    const token = auth.get?.().token;
     if (!settings.get().sync.uploadScreenshots) return;
     const row = db.getScreenshot(id);
     if (!row) return; // deleted by the employee before it went up
@@ -161,6 +217,7 @@ class Sync extends EventEmitter {
 
     const form = new FormData();
     form.set('meta', JSON.stringify({ ...row, filePath: undefined, thumbPath: undefined }));
+    if (row.thumbPath && fs.existsSync(row.thumbPath)) form.set('thumbnail', new Blob([await fs.promises.readFile(row.thumbPath)], { type: 'image/jpeg' }), 'thumbnail.jpg');
     form.set(
       'file',
       new Blob([await fs.promises.readFile(row.filePath)], { type: 'image/jpeg' }),
@@ -171,14 +228,17 @@ class Sync extends EventEmitter {
       method: 'POST',
       headers: auth.authHeaders(),
       body: form,
+      signal: AbortSignal.timeout(60000),
     });
     this.guard(res, 'screenshots');
+    this.assertOwner(token);
     const data = await res.json().catch(() => ({}));
     db.markScreenshotUploaded(id, data.url || null);
     log.info('sync: screenshot uploaded');
   }
 
   async pushRecording(id) {
+    const token = auth.get?.().token;
     const row = db.getRecording(id);
     if (!row || row.uploaded) return;
     if (!fs.existsSync(row.filePath)) {
@@ -197,19 +257,16 @@ class Sync extends EventEmitter {
       method: 'POST',
       headers: auth.authHeaders(),
       body: form,
+      signal: AbortSignal.timeout(90000),
     });
 
     // 501 means the server has no Drive configured. Retrying cannot fix that,
     // so drop the clip rather than filling the employee's disk with a queue
     // that will never drain.
-    if (res.status === 501) {
-      log.info('sync: recordings are not configured on the server; discarding', id);
-      const dropped = db.removeRecording(id);
-      if (dropped) recorder.remove(dropped);
-      return;
-    }
+    if (res.status === 501) throw Object.assign(new Error('Recording storage is not configured (501)'), { retryAfter: 3600 });
 
     this.guard(res, 'recordings');
+    this.assertOwner(token);
     db.markRecordingUploaded(id);
 
     log.info('sync: recording uploaded');

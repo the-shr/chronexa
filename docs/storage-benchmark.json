@@ -1,0 +1,20 @@
+{
+  "date": "2026-12-04",
+  "scenario": "10,000 existing sessions and 20 updates to one session; local synthetic filesystem workload",
+  "measurements": [
+    {
+      "kind": "legacy-json",
+      "writeAndBackupBytes": 96896312,
+      "elapsedMs": 238.65,
+      "finalActiveSeconds": 3620
+    },
+    {
+      "kind": "row-journal",
+      "writeAndBackupBytes": 3660,
+      "elapsedMs": 578.59,
+      "finalActiveSeconds": 3620
+    }
+  ],
+  "writeReductionPercent": 99.9962,
+  "limitations": "Synthetic write-volume comparison only. Journal checkpoints fsync; legacy JSON writes do not. Journal elapsed time was higher in this run; this does not demonstrate a UI latency or server CPU improvement."
+}

@@ -48,6 +48,8 @@ export function validateWorkSegments(value) {
 
 /** The organisation policy, creating the default row the first time. */
 export async function getPolicy() {
+  const policy = await prisma.policy.findUnique({ where: { id: 'org' } });
+  if (policy) return policy;
   return prisma.policy.upsert({ where: { id: 'org' }, create: { id: 'org' }, update: {} });
 }
 
@@ -210,10 +212,14 @@ export async function setUserOverride(userId, patch) {
  * employee's overrides applied, shaped like the agent's own settings tree so it
  * can be handed straight to settings.set().
  */
-export async function effectivePolicy(userId) {
+// Authenticated agent routes already loaded these overrides with the user.
+// Other callers still read them fresh; no authorization or policy cache.
+export async function effectivePolicy(userId, knownOverrides = undefined) {
   const [policy, user] = await Promise.all([
     getPolicy(),
-    prisma.user.findUnique({ where: { id: String(userId) }, select: { overrides: true } }),
+    knownOverrides === undefined
+      ? prisma.user.findUnique({ where: { id: String(userId) }, select: { overrides: true } })
+      : Promise.resolve({ overrides: knownOverrides }),
   ]);
 
   // A person's override wins over the org default for any key it sets.

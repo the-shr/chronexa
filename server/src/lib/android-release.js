@@ -3,9 +3,14 @@ export const MINIMUM_ANDROID_VERSION = '1.2.5';
 // A Windows release can become GitHub's latest before its Android APK is signed.
 // Keep Android update discovery on the last signed release in that interval.
 const LAST_SIGNED_ANDROID_TAG = 'v1.2.12';
-let cached = null, expires = 0;
-export async function getAndroidRelease() {
-  if (cached && Date.now() < expires) return cached;
+let cached = null, expires = 0, pending = null;
+export function getAndroidRelease() {
+  if (Date.now() < expires) return Promise.resolve(cached);
+  if (pending) return pending;
+  pending = loadAndroidRelease().finally(() => { pending = null; });
+  return pending;
+}
+async function loadAndroidRelease() {
   try {
     let response = await fetch('https://github.com/the-shr/chronexa/releases/latest/download/android-update.json', { next: { revalidate: 60 }, signal: AbortSignal.timeout(8000) });
     if (response.status === 404) response = await fetch(`https://github.com/the-shr/chronexa/releases/download/${LAST_SIGNED_ANDROID_TAG}/android-update.json`, { next: { revalidate: 60 }, signal: AbortSignal.timeout(8000) });

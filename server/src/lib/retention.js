@@ -32,7 +32,7 @@ export function recordingRetentionDays() {
  * @param {number} [opts.batch]  rows per pass, so a huge backlog cannot exhaust memory
  * @param {(msg: string) => void} [opts.log]
  */
-export async function purgeOldScreenshots({ days = retentionDays(), batch = 500, log = () => {} } = {}) {
+export async function purgeOldScreenshots({ days = retentionDays(), batch = 500, maxBatches = 4, maxMs = 20000, log = () => {}, remove = removeScreenshot } = {}) {
   if (!days) {
     log('retention: SCREENSHOT_RETENTION_DAYS not set — keeping everything');
     return { deleted: 0, failed: 0, cutoff: null, skipped: true };
@@ -44,24 +44,27 @@ export async function purgeOldScreenshots({ days = retentionDays(), batch = 500,
   let deleted = 0;
   let failed = 0;
 
-  // Loop in batches until nothing older remains.
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
+  const deadline = Date.now() + maxMs;
+  let lastId = null;
+  for (let pass = 0; pass < maxBatches && Date.now() < deadline; pass++) {
     const rows = await prisma.screenshot.findMany({
-      where: { capturedAt: { lt: cutoff } },
+      where: { capturedAt: { lt: cutoff }, ...(lastId ? { id: { gt: lastId } } : {}) },
+      orderBy: { id: 'asc' },
       select: { id: true, storagePath: true },
       take: batch,
     });
     if (rows.length === 0) break;
 
     for (const row of rows) {
+      if (Date.now() >= deadline) break;
+      lastId = row.id;
       try {
-        await removeScreenshot(row.storagePath);
+        await remove(row.storagePath);
+        await remove(`${row.storagePath}.thumb.jpg`);
       } catch (err) {
-        // The object may already be gone; deleting the row is still correct.
-        // A real storage error is logged but does not stop the sweep.
         failed += 1;
         log(`retention: could not remove object for ${row.id}: ${err.message}`);
+        continue; // Keep the reference so a future sweep can retry.
       }
       await prisma.screenshot.delete({ where: { id: row.id } });
       deleted += 1;
@@ -90,6 +93,8 @@ export async function purgeOldRecordings({
   // A parameter so the sweep can be proven without Drive credentials. Without
   // this the whole path would only ever run in production.
   remove = deleteDriveFile,
+  maxBatches = 4,
+  maxMs = 20000,
 } = {}) {
   if (!days) {
     log('retention: recording retention is disabled for this run');
@@ -102,24 +107,27 @@ export async function purgeOldRecordings({
   let deleted = 0;
   let failed = 0;
 
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
+  const deadline = Date.now() + maxMs;
+  let lastId = null;
+  for (let pass = 0; pass < maxBatches && Date.now() < deadline; pass++) {
     const rows = await prisma.recording.findMany({
-      where: { startedAt: { lt: cutoff } },
+      where: { startedAt: { lt: cutoff }, ...(lastId ? { id: { gt: lastId } } : {}) },
+      orderBy: { id: 'asc' },
       select: { id: true, driveFileId: true },
       take: batch,
     });
     if (rows.length === 0) break;
 
     for (const row of rows) {
+      if (Date.now() >= deadline) break;
+      lastId = row.id;
       if (row.driveFileId) {
         try {
           await remove(row.driveFileId);
         } catch (err) {
-          // Already gone, or Drive is briefly unreachable. Dropping the row is
-          // still right: keeping it would only orphan a record nobody can play.
           failed += 1;
           log(`retention: could not remove Drive file for ${row.id}: ${err.message}`);
+          continue;
         }
       }
       await prisma.recording.delete({ where: { id: row.id } });

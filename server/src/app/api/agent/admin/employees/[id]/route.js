@@ -14,10 +14,10 @@ export async function GET(request, { params }) {
 
   const { id } = await params;
   if (!await canReadTrackingUser(device.user, id)) return Response.json({ error: 'Not found' }, { status: 404 });
-  const detail = await employeeDetail(id, { month: new URL(request.url).searchParams.get('month') || undefined });
+  const expected=await effectivePolicy(id);
+  const detail = await employeeDetail(id, { month: new URL(request.url).searchParams.get('month') || undefined, policy: expected });
   if (detail.error) return Response.json({ error: detail.error }, { status: 404 });
   const devices=await prisma.device.findMany({where:{userId:id},orderBy:{lastSeenAt:'desc'},select:{id:true,name:true,platform:true,lastSeenAt:true,diagnostics:true,diagnosticsAt:true}});
-  const expected=await effectivePolicy(id);
   return Response.json({...detail,policyFingerprint:createHash('sha256').update(expected.version).digest('hex'),diagnostics:devices.map(row=>({id:row.id,name:row.name,platform:row.platform,lastSeenAt:row.lastSeenAt,receivedAt:row.diagnosticsAt,report:sanitizeDiagnostics(row.diagnostics)}))},{headers:{'cache-control':'no-store'}});
 }
 

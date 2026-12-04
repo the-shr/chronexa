@@ -25,24 +25,35 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 let timer = null;
 let lastVersion = null;
+let request = null, requestOwner = null;
 
 function base() {
   return settings.get().sync.serverUrl;
 }
 
 /** Fetches and applies. Returns the policy, or null if it could not be read. */
-async function refresh() {
+function refresh() {
+  const owner = `${base()}:${auth.get().token}`;
+  if (request && requestOwner === owner) return request;
+  requestOwner = owner;
+  const pending = fetchPolicy().finally(() => { if (request === pending) request = null; });
+  request = pending; return pending;
+}
+async function fetchPolicy() {
   if (!auth.isSignedIn() || !settings.get().sync.enabled) return null;
+  const accountToken = auth.get().token;
 
   let policy;
   try {
-    const res = await fetch(`${base()}/api/agent/policy`, { headers: auth.authHeaders() });
+    const res = await fetch(`${base()}/api/agent/policy`, { headers: auth.authHeaders(), signal: AbortSignal.timeout(15000) });
+    if (auth.get().token !== accountToken || !auth.isSignedIn()) return null;
     if (res.status === 401) {
       auth.markExpired('the policy request was refused');
       return null;
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     policy = await res.json();
+    if (auth.get().token !== accountToken || !auth.isSignedIn()) return null;
   } catch (err) {
     // Keep running on the last policy rather than falling back to defaults --
     // a flaky network must not quietly switch monitoring off.
@@ -103,4 +114,4 @@ function init() {
   });
 }
 
-module.exports = { init, start, stop, refresh, on: (event, fn) => events.on(event, fn) };
+module.exports = { init, start, stop, refresh, apply, on: (event, fn) => events.on(event, fn) };

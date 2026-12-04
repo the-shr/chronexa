@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('api', {
     daily: (days) => invoke('history:daily', days),
   },
   tasks: {
+    detail: id => invoke('tasks:detail', id),
     list: () => invoke('tasks:list'),
     refresh: () => invoke('tasks:refresh'),
     setStatus: (id, status, details) => invoke('tasks:set-status', { id, status, details }),
@@ -45,9 +46,11 @@ contextBridge.exposeInMainWorld('api', {
     onChange: (fn) => subscribe('tasks:changed', fn),
   },
   attendance: {
-    today: () => invoke('attendance:today'),
+    today: (options) => invoke('attendance:today', options),
     month: (month) => invoke('attendance:month', month),
     checkIn: () => invoke('attendance:check-in'),
+    onChange: (fn) => subscribe('attendance:changed', fn),
+    onInvalidated: (fn) => subscribe('attendance:invalidated', fn),
   },
   profile: {
     get: () => invoke('profile:get'),
@@ -75,7 +78,7 @@ contextBridge.exposeInMainWorld('api', {
     avatar: (id) => invoke('admin:avatar', id),
     screenshots: (query) => invoke('admin:screenshots', query),
     recordings: (query) => invoke('admin:recordings', query),
-    image: (id) => invoke('admin:image', id),
+    image: (id, thumbnail = false) => invoke('admin:image', { id, thumbnail }),
     clip: (id) => invoke('admin:clip', id),
   },
   sync: {
@@ -84,6 +87,8 @@ contextBridge.exposeInMainWorld('api', {
     onStatus: (fn) => subscribe('sync:status', fn),
   },
   window: {
+    clearReadCache: () => invoke('window:clear-read-cache'),
+    onRefresh: fn => subscribe('window:refresh', fn),
     minimize: () => invoke('window:minimize'),
     close: () => invoke('window:close'),
     closeIdleWarning: () => invoke('window:close-idle-warning'),

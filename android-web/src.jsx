@@ -1,10 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {native,request} from './bridge.js';
-import Employees from '../desktop/src/pages/admin/Employees.jsx';
-import Policy from '../desktop/src/pages/admin/Policy.jsx';
-import ActivityHistory from '../desktop/src/pages/admin/ActivityHistory.jsx';
-import {humanDuration} from '../desktop/src/lib/format.js';
 import {dutyDayFor} from '../desktop/src/lib/check-ins.js';
 import '../desktop/src/styles.css';
 import '../desktop/src/admin.css';
@@ -14,13 +10,19 @@ import './styles.css';
 import './mobile-redesign.css';
 import {BrandMark,NavIcon} from './icons.jsx';
 import MobileLayout from './MobileLayout.jsx';
+import {useAttendance} from '../desktop/src/lib/use-attendance.js';
+
+const readAttendance=options=>native('request',{path:'/api/agent/attendance',method:'GET',force:options?.force===true});
+const writeAttendance=()=>request('/api/agent/attendance','POST');
 
 function App(){
  const[account,setAccount]=useState(null),[tab,setTab]=useState('track'),[error,setError]=useState(''),[busy,setBusy]=useState(false),[timer,setTimer]=useState({}),[tasks,setTasks]=useState([]),[taskId,setTaskId]=useState(''),[note,setNote]=useState(''),[policy,setPolicy]=useState(null),[activity,setActivity]=useState(null),[selectedDay,setSelectedDay]=useState(()=>new Date(Date.now()+21600000).toISOString().slice(0,10));
- const[floating,setFloating]=useState(true);const[attendance,setAttendance]=useState(null);
+ const[floating,setFloating]=useState(true);
+ const{attendance,refreshAttendance,checkIn:submitAttendance,receiveAttendance:setAttendance}=useAttendance({accountKey:account?.signedIn?(account.user?.id||account.user?.email):null,read:readAttendance,write:writeAttendance,view:tab});
  const[update,setUpdate]=useState(null),[auto,setAuto]=useState(()=>localStorage.getItem('autoUpdate')!=='false');
  const [today,setToday]=useState(null);
  const actionPending=useRef(false), statusPending=useRef(null);
+ const attendanceUnavailable=useRef(false);
  async function act(fn){
   if(actionPending.current)return;
   actionPending.current=true;setBusy(true);setError('');
@@ -28,12 +30,12 @@ function App(){
  }
  function refresh(){
   if(statusPending.current)return statusPending.current;
-  const pending=native('status').then(status=>{setTimer(status);setFloating(status.floatingEnabled!==false);})
+  const pending=native('status').then(status=>{setTimer(status);setFloating(status.floatingEnabled!==false);if(status.attendanceUnavailable&&!attendanceUnavailable.current)window.dispatchEvent(new Event('chronexa-attendance-invalidated'));attendanceUnavailable.current=Boolean(status.attendanceUnavailable);})
     .finally(()=>{if(statusPending.current===pending)statusPending.current=null;});
   statusPending.current=pending;
   return pending;
  }
- async function load(){await Promise.all([request('/api/agent/tasks').then(data=>setTasks(data.tasks||[])),request('/api/agent/attendance').then(setAttendance).catch(()=>setAttendance(current=>current??{unavailable:true})),request('/api/agent/policy').then(setPolicy)]);}
+ async function load(){const data=await request('/api/agent/tasks?sync=1&summary=1');setTasks(data.tasks||[]);if(data.attendance)setAttendance(data.attendance);if(data.policy)setPolicy(data.policy);if(data.today)setToday(data.today);}
  useEffect(()=>{native('account').then(setAccount).catch(e=>setError(e.message));const back=()=>{if(document.querySelector('.monitor-lightbox')){window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));return;}const dialog=document.querySelector('dialog[open]');if(dialog)dialog.dispatchEvent(new Event('cancel',{cancelable:true}));else setTab('track');};window.addEventListener('chronexa-back',back);return()=>window.removeEventListener('chronexa-back',back);},[]);
  useEffect(()=>{
   if(!account?.signedIn)return;
@@ -43,17 +45,16 @@ function App(){
   return()=>clearInterval(interval);
  },[account?.signedIn,timer.running]);
  useEffect(()=>{
-  if(!account?.signedIn){setToday(null);setAttendance(null);setPolicy(null);setActivity(null);setTasks([]);setTimer({});return;}
+  if(!account?.signedIn){setToday(null);setPolicy(null);setActivity(null);setTasks([]);setTimer({});return;}
   let active=true;
   const loadToday=()=>{if(document.visibilityState!=='hidden')request('/api/agent/activity?scope=today').then(data=>{if(active)setToday(data);}).catch(()=>{});};
   const loadWorkspace=()=>{if(document.visibilityState!=='hidden')load().catch(e=>{if(active)setError(e.message);});};
-  const onActive=()=>{loadWorkspace();loadToday();};
+  const onActive=()=>{loadWorkspace();};
   onActive();
   request('/api/agent/me').then(data=>{if(active)setAccount(current=>({...current,user:data.user}));}).catch(()=>{});
-  const workspaceTimer=setInterval(loadWorkspace,60000);
-  const todayTimer=setInterval(loadToday,45000);
+  const workspaceTimer=setInterval(loadWorkspace,2*60000);
   window.addEventListener('chronexa-active',onActive);
-  return()=>{active=false;clearInterval(workspaceTimer);clearInterval(todayTimer);window.removeEventListener('chronexa-active',onActive);};
+  return()=>{active=false;clearInterval(workspaceTimer);window.removeEventListener('chronexa-active',onActive);};
  },[account?.signedIn]);
  useEffect(()=>{
   if(!account?.signedIn)return;
@@ -80,7 +81,7 @@ function App(){
  const countIdle=today?.countIdleAsWork??policy?.idle?.countIdleAsWork;
  const todaySeconds=[...todaySessions.values()].reduce((sum,row)=>sum+(row.activeSeconds||0)+(countIdle?(row.idleSeconds||0):0),0);
  const captureRequired=policy?.screenshots?.enabled||policy?.recording?.enabled;
- return <MobileLayout {...{account,setAccount,tab,setTab,error,setError,busy,timer,setTimer,tasks,setTasks,taskId,setTaskId,note,setNote,policy,activity,setActivity,selectedDay,setSelectedDay,attendance,setAttendance,update,auto,setAuto,floating,setFloating,act,refresh,load,checkUpdate,outdated,todaySeconds,current,captureRequired}}/>;
+ return <MobileLayout {...{account,setAccount,tab,setTab,error,setError,busy,timer,setTimer,tasks,setTasks,taskId,setTaskId,note,setNote,policy,activity,setActivity,selectedDay,setSelectedDay,attendance,setAttendance,refreshAttendance,submitAttendance,update,auto,setAuto,floating,setFloating,act,refresh,load,checkUpdate,outdated,todaySeconds,current,captureRequired}}/>;
 }
 function compare(a,b){const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]-y[i];return 0;}
 createRoot(document.getElementById('root')).render(<App/>);

@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/db.js';
 import { currentAdmin, trackingDeviceFromRequest, canReadTrackingUser } from '@/lib/auth.js';
-import { getFile } from '@/lib/drive.js';
+import { getFileStream } from '@/lib/drive.js';
 
 export const maxDuration = 60;
 
@@ -23,17 +23,20 @@ export async function GET(request, { params }) {
   if (!await canReadTrackingUser(admin.user || admin, row.userId)) return new Response('Not found', { status: 404 });
   let bytes;
   try {
-    bytes = await getFile(row.driveFileId);
+    bytes = await getFileStream(row.driveFileId, request.headers.get('range'));
   } catch (err) {
     console.error('[chronexa] could not read a recording from Drive:', err.message);
     return new Response('Storage unavailable', { status: 502 });
   }
   if (!bytes) return new Response('The clip is no longer in Drive', { status: 404 });
 
-  return new Response(bytes, {
+  return new Response(bytes.body, {
+    status: bytes.status,
     headers: {
       'content-type': row.mimeType || 'video/webm',
-      'content-length': String(bytes.length),
+      ...(bytes.headers.get('content-length') ? { 'content-length': bytes.headers.get('content-length') } : {}),
+      ...(bytes.headers.get('content-range') ? { 'content-range': bytes.headers.get('content-range') } : {}),
+      'accept-ranges': 'bytes',
       'cache-control': 'private, no-store',
     },
   });

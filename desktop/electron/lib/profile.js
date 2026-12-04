@@ -22,6 +22,7 @@ class Profile extends EventEmitter {
   constructor() {
     super();
     this.store = null;
+    this.avatarCache = null;
   }
 
   init() {
@@ -48,8 +49,13 @@ class Profile extends EventEmitter {
     try {
       const file = this.avatarFile();
       if (!fs.existsSync(file)) return null;
+      const info = fs.statSync(file);
+      const key = `${info.mtimeMs}:${info.size}`;
+      if (this.avatarCache?.key === key) return this.avatarCache.value;
       const { type } = this.store.read();
-      return `data:${type || 'image/jpeg'};base64,${fs.readFileSync(file).toString('base64')}`;
+      const value = `data:${type || 'image/jpeg'};base64,${fs.readFileSync(file).toString('base64')}`;
+      this.avatarCache = { key, value };
+      return value;
     } catch {
       return null;
     }

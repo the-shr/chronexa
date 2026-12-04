@@ -8,7 +8,8 @@ const auth = require('./auth');
 const db = require('./db');
 const log = require('./log');
 
-const REFRESH_MS = 60 * 1000;
+// Stay below the server's three-minute online window, even in the tray.
+const REFRESH_MS = 2 * 60 * 1000;
 
 /**
  * Tasks assigned by an admin. The list is cached on disk so it still renders
@@ -68,7 +69,8 @@ class Tasks extends EventEmitter {
 
   refresh() {
     const accountToken = auth.get().token;
-    if (this.refreshToken !== accountToken) { this.refreshToken = accountToken; this.lastRefreshAttempt = 0; this.refreshRequest = null; }
+    const owner = `${settings.get().sync.serverUrl}:${accountToken}`;
+    if (this.refreshToken !== owner) { this.refreshToken = owner; this.lastRefreshAttempt = 0; this.refreshRequest = null; this.taskRevision = null; }
     if (this.refreshRequest) return this.refreshRequest;
     if (Date.now() - (this.lastRefreshAttempt || 0) < 15000) return Promise.resolve(this.list());
     this.lastRefreshAttempt = Date.now();
@@ -83,15 +85,26 @@ class Tasks extends EventEmitter {
     if (!auth.isSignedIn()) return this.list();
 
     try {
-      const res = await fetch(`${cfg.serverUrl}/api/agent/tasks`, { headers: auth.authHeaders(), signal: AbortSignal.timeout(15000) });
+      const res = await fetch(`${cfg.serverUrl}/api/agent/tasks?sync=1&summary=1`, { headers: { ...auth.authHeaders(), ...(this.taskRevision ? { 'x-chronexa-task-revision': this.taskRevision } : {}) }, signal: AbortSignal.timeout(15000) });
       if (auth.get().token !== accountToken || !auth.isSignedIn()) return this.list();
       if (res.status === 401) {
         auth.markExpired('tasks request refused');
         throw new Error('Your session has expired.');
       }
-      if (!res.ok) throw new Error(`tasks ${res.status}`);
-      const { tasks } = await res.json();
+      const data = await res.json();
       if (auth.get().token !== accountToken || !auth.isSignedIn()) return this.list();
+      if (res.status === 403) {
+        this.emit('attendance-denied');
+        if (data.code === 'ACCOUNT_INACTIVE') auth.markExpired('account is inactive');
+      }
+      if (!res.ok) throw new Error(data.error || `tasks ${res.status}`);
+      const { tasks } = data;
+      if (auth.get().token !== accountToken || !auth.isSignedIn()) return this.list();
+      if (data.attendance) this.emit('attendance-state', data.attendance);
+      if (data.policy) this.emit('workspace-state', { policy: data.policy, today: data.today });
+      if (data.unchanged) { this.lastError = null; return this.list(); }
+      if (!Array.isArray(tasks)) throw new Error('Invalid task response');
+      this.taskRevision = data.revision || null;
 
       const queued = db.peekOutbox(9999);
       // Anything changed offline is still in the outbox; keep the local version
@@ -113,6 +126,17 @@ class Tasks extends EventEmitter {
   }
 
   /** Completion is optimistic and queued; every other task mutation belongs to BM OS. */
+  async detail(id) {
+    const token = auth.get().token;
+    const res = await fetch(`${settings.get().sync.serverUrl}/api/agent/tasks?taskId=${encodeURIComponent(id)}&status=all`, { headers: auth.authHeaders(), signal: AbortSignal.timeout(15000) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Task details unavailable.');
+    if (auth.get().token !== token) throw new Error('Account changed.');
+    const detail = data.tasks?.find(task => task.id === id);
+    if (!detail) throw new Error('Task is no longer assigned.');
+    return detail;
+  }
+
   setStatus(id, status, details = {}) {
     if (status !== 'done') return this.list();
     if (this.get(id)?.status !== 'open') return this.list();

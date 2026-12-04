@@ -82,6 +82,7 @@ model WorkSession {
   taskNote        String    @default("")
   stopReason      String?
   screenshotCount Int       @default(0)
+  mirrorHash      String?
   updatedAt       DateTime  @updatedAt
 
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)

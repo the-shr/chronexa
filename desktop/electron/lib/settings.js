@@ -185,7 +185,10 @@ function setFromRenderer(patch) {
 
 /** Patch is a partial settings tree; returns the full validated result. */
 function set(patch) {
-  const next = validate(merge(get(), patch));
+  const current = get();
+  const next = validate(merge(current, patch));
+  // Reapplying an unchanged remote policy must not restart sync/capture timers.
+  if (JSON.stringify(next) === JSON.stringify(current)) return current;
   store.write(next);
   store.flush();
   for (const fn of listeners) fn(next);

@@ -123,12 +123,17 @@ function statusParam(status) {
 }
 
 /** The user's assigned tasks from the hub, or null if it could not be read. */
-export async function fetchTasks(email, { status = 'open', userId = null } = {}) {
+export async function fetchTasks(email, { status = 'open', userId = null, withAttendance = false, summary = false, taskId = null, titlesOnly = false } = {}) {
   if (!configured()) return null;
   try {
     const query = new URLSearchParams({ email, status: statusParam(status) });
+    if (summary) query.set('summary', '1');
+    if (taskId) query.set('taskId', taskId);
+    if (titlesOnly) query.set('titles', '1');
     if (userId) query.set('userId', userId);
-    const { ok, data } = await call(`/api/ecosystem/tasks?${query.toString()}`);
+    if (withAttendance) query.set('attendance', '1');
+    const { ok, status: responseStatus, data } = await call(`/api/ecosystem/tasks?${query.toString()}`, withAttendance ? { revalidate: 0 } : {});
+    if (withAttendance) return ok ? { tasks: data.tasks || [], attendance: data.attendance } : { error: data.error || 'Tasks are unavailable', code: data.code, status: responseStatus };
     return ok ? data.tasks || [] : null;
   } catch {
     return null;

@@ -19,6 +19,7 @@ const tray = require('./lib/tray');
 const paths = require('./lib/paths');
 const log = require('./lib/log');
 const diagnostics = require('./lib/diagnostics');
+const { createAttendanceCache } = require('./lib/attendance-cache.cjs');
 
 // A second instance would double-count time and fight over the data files.
 if (!app.requestSingleInstanceLock()) {
@@ -28,6 +29,8 @@ if (!app.requestSingleInstanceLock()) {
 
 let quitting = false;
 let attendanceCache;
+let attendanceProof;
+let attendanceRevision = 0;
 let todayRequest;
 let lastTodayRequestAt = 0;
 let trackingAccount;
@@ -42,6 +45,17 @@ app.whenReady().then(() => {
   settings.init();
   updatePolicy.init({ onInstall: () => updater.install({ beforeInstall: saveBeforeUpdate }), canInstallAutomatically: () => auth.isSignedIn() });
   auth.init();
+  attendanceProof = createAttendanceCache({
+    onInvalidated: reason => {
+      attendanceRevision++; attendanceCache = null;
+      windows.broadcast('attendance:invalidated', { reason });
+    },
+    onObserved: data => { attendanceRevision++; attendanceCache = { data, at: Date.now() }; windows.broadcast('attendance:changed', data); },
+  });
+  tasks.on('attendance-state', data => {
+    if (attendanceProof.observe(auth.get().token, settings.get().work, data)) attendanceRevision++;
+  });
+  tasks.on('attendance-denied', () => attendanceProof.clear('access-denied'));
   db.init();
   tasks.init();
   profile.init();
@@ -64,11 +78,14 @@ app.whenReady().then(() => {
   wireTracker();
   wireSystemEvents();
   applyLaunchOnLogin();
+  let syncSettings = JSON.stringify(settings.get().sync);
   settings.onChange(() => {
+    if (auth.isSignedIn()) attendanceProof.get(auth.get().token, settings.get().work);
     windows.broadcast('settings:changed', settings.publicView());
     windows.updateOverlay(tracker.snapshot());
     applyLaunchOnLogin();
-    sync.start();
+    const nextSyncSettings = JSON.stringify(settings.get().sync);
+    if (nextSyncSettings !== syncSettings) { syncSettings = nextSyncSettings; sync.start(); }
     updatePolicy.preferencesChanged();
   });
 
@@ -80,9 +97,13 @@ app.whenReady().then(() => {
     tray.update(tracker.snapshot(), { blocked: policy.blocked });
   });
   sync.start();
-  policy.start();
+  // Routine policy and today-state travel with the task workspace sync.
 
   tasks.on('changed', (list) => windows.broadcast('tasks:changed', list));
+  tasks.on('workspace-state', workspace => {
+    policy.apply(workspace.policy);
+    if (workspace.today) { tracker.remoteToday = workspace.today; lastTodayRequestAt = Date.now(); }
+  });
   tasks.start();
 
   // A rejected token used to be a log line and nothing else; the employee saw
@@ -90,8 +111,11 @@ app.whenReady().then(() => {
   auth.on('changed', (status) => {
     const token = status.signedIn ? auth.get().token : null;
     if (token !== trackingAccount) {
+      tracker.captureEpoch++;
       trackingAccount = token;
       attendanceCache = null;
+      attendanceProof.clear();
+      attendanceRevision++;
       todayRequest = null;
       lastTodayRequestAt = 0;
       tracker.remoteToday = null;
@@ -104,18 +128,14 @@ app.whenReady().then(() => {
   trackingAccount = auth.isSignedIn() ? auth.get().token : null;
   refreshTrackedToday();
   app.on('browser-window-focus', refreshTrackedToday);
-  setInterval(() => {
-    const visible = [windows.getMainWindow(), windows.getOverlayWindow()]
-      .some(win => win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
-    if (visible) refreshTrackedToday();
-  }, 45000).unref();
+  // Focus still permits a fresh read; the periodic workspace sync owns refresh.
 
   profile.on('changed', (p) => windows.broadcast('profile:changed', p));
   profile.refresh().catch(() => {});
   // A task ticked offline only reaches the server on the next sync; pull the
   // authoritative list straight after so the two cannot drift.
   sync.on('status', (status) => {
-    if (status.ok && status.pending === 0) tasks.refresh().catch(() => {});
+    if (status.uploadedTasks > 0) tasks.refresh().catch(() => {});
   });
 
   // Admins are not tracked -- they run this build to watch the team, and
@@ -289,27 +309,51 @@ handle('history:sessions', (opts) =>
 handle('history:daily', (days) => db.dailyTotals(days || 7, { work: settings.get().work }));
 
 handle('tasks:list', () => tasks.list());
+handle('window:clear-read-cache', () => admin.clearReadCache());
+handle('tasks:detail', id => tasks.detail(id));
 handle('tasks:refresh', () => tasks.refresh());
 handle('tasks:set-status', ({ id, status, details }) => tasks.setStatus(id, status, details));
 handle('tasks:add-comment', ({ id, body }) => tasks.addComment(id, body));
 
-handle('attendance:today', () => attendanceRequest('GET'));
+handle('attendance:today', (options) => attendanceRequest('GET', '', { force: options?.force === true }));
 handle('attendance:month', (month) => attendanceRequest('GET', month));
 handle('attendance:check-in', () => attendanceRequest('POST'));
 
-async function attendanceRequest(method, month = '') {
+function coveredAttendance(data, work) {
+  return require('./lib/check-ins-core.cjs').checkInState(data.recentPunches || data.punches || [], work).covered;
+}
+
+async function attendanceRequest(method, month = '', { force = false } = {}) {
   if (!auth.isSignedIn()) throw new Error('Sign in to check in.');
   if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error('Invalid month.');
   const token = auth.get().token;
-  if (method === 'GET' && !month && token === trackingAccount && attendanceCache && Date.now() - attendanceCache.at < 5000) {
+  const work = structuredClone(settings.get().work);
+  const confirmed = !month && !force && attendanceProof?.get(token, work);
+  if (confirmed) return confirmed;
+  const requestRevision = method === 'POST' ? ++attendanceRevision : attendanceRevision;
+  if (method === 'GET' && !month && !force && token === trackingAccount && attendanceCache && Date.now() - attendanceCache.at < 5000) {
     return attendanceCache.data;
   }
   const url = `${settings.get().sync.serverUrl}/api/agent/attendance${month ? `?month=${month}` : ''}`;
   const res = await fetch(url, { method, headers: auth.authHeaders(), signal: AbortSignal.timeout(15000) });
   const data = await res.json().catch(() => ({}));
+  if (token !== auth.get().token || !auth.isSignedIn()) throw new Error('Account changed. Please retry.');
   if (res.status === 401) { auth.markExpired('attendance request refused'); throw new Error('Your session has expired.'); }
   if (!res.ok) throw new Error(data.error || `Attendance failed (${res.status})`);
-  if (!month && token === trackingAccount) attendanceCache = { data, at: Date.now() };
+  if (!month && requestRevision !== attendanceRevision) {
+    const newer = attendanceProof?.get(token, settings.get().work);
+    if (newer) return newer;
+    throw new Error('Attendance changed while verifying. Please try again.');
+  }
+  if (!month && token === trackingAccount && requestRevision === attendanceRevision) {
+    // A GET started before/during this check-in must not publish older punches.
+    if (method === 'POST') attendanceRevision++;
+    attendanceCache = { data, at: Date.now() };
+    const confirmed = attendanceProof?.save(token, work, data);
+    if (attendanceProof && data?.cache && !confirmed && coveredAttendance(data, work)) throw new Error('Could not verify fresh attendance. Check your device clock and try again.');
+    if (confirmed && method !== 'POST') attendanceRevision++;
+    windows.broadcast('attendance:changed', data);
+  }
   return data;
 }
 
@@ -318,13 +362,11 @@ async function ensureCheckedIn() {
   const token = auth.get().token;
   const { checkInState } = require('./lib/check-ins-core.cjs');
   const covered = data => checkInState(data.recentPunches || data.punches || [], settings.get().work).covered;
-  if (token === trackingAccount && attendanceCache && Date.now() - attendanceCache.at < 300000 && covered(attendanceCache.data)) return;
+  if (attendanceProof?.get(token, settings.get().work)) return;
   const data = await attendanceRequest('GET');
   if (!auth.isSignedIn() || auth.get().token !== token) throw new Error('Account changed. Please retry.');
   if (!covered(data)) {
-    const recorded = await attendanceRequest('POST');
-    if (!auth.isSignedIn() || auth.get().token !== token) throw new Error('Account changed. Please retry.');
-    if (!covered(recorded)) throw new Error('Check-in was not recorded for this duty period. Please retry.');
+    throw new Error('Check in for this duty period before starting or resuming work.');
   }
 }
 

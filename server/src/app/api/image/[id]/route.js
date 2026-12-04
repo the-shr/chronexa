@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/db.js';
 import { currentAdmin, trackingDeviceFromRequest, canReadTrackingUser } from '@/lib/auth.js';
-import { getScreenshot } from '@/lib/storage.js';
+import { getObjectStream } from '@/lib/storage.js';
 
 /**
  * Serves a stored screenshot. Admin-only -- these are employees' screens.
@@ -22,13 +22,13 @@ export async function GET(request, { params }) {
   if (!row) return new Response('Not found', { status: 404 });
 
   if (!await canReadTrackingUser(admin.user || admin, row.userId)) return new Response('Not found', { status: 404 });
-  const bytes = await getScreenshot(row.storagePath);
-  if (!bytes) return new Response('Image file missing', { status: 404 });
+  const file = (new URL(request.url).searchParams.get('thumbnail') === '1' ? await getObjectStream(`${row.storagePath}.thumb.jpg`) : null) || await getObjectStream(row.storagePath);
+  if (!file) return new Response('Image file missing', { status: 404 });
 
-  return new Response(bytes, {
+  return new Response(file.body, {
     headers: {
       'content-type': 'image/jpeg',
-      'content-length': String(bytes.length),
+      ...(file.length == null ? {} : { 'content-length': String(file.length) }),
       'cache-control': 'private, no-store',
     },
   });

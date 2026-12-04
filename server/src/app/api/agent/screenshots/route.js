@@ -48,6 +48,8 @@ export async function POST(request) {
   if (!clientId || Number.isNaN(capturedAt.getTime())) {
     return Response.json({ error: 'meta.id and meta.capturedAt are required' }, { status: 400 });
   }
+  const existing = await prisma.screenshot.findUnique({ where: { userId_clientId: { userId: device.userId, clientId } }, select: { id: true } });
+  if (existing) return Response.json({ ok: true, id: existing.id, url: `/api/image/${existing.id}`, duplicate: true });
 
   const bytes = Buffer.from(await file.arrayBuffer());
   // Trust the bytes, not the declared type: check the JPEG magic number.
@@ -59,6 +61,11 @@ export async function POST(request) {
   // The key is built from ids we control, never from client-supplied filenames.
   const key = path.posix.join(device.userId, day, `${clientId.replace(/[^\w.-]/g, '_')}.jpg`);
   const storagePath = await putScreenshot(key, bytes);
+  const thumbnail = form.get('thumbnail');
+  if (thumbnail && typeof thumbnail !== 'string' && thumbnail.size <= 256 * 1024) {
+    const small = Buffer.from(await thumbnail.arrayBuffer());
+    if (small[0] === 0xff && small[1] === 0xd8) await putScreenshot(`${key}.thumb.jpg`, small);
+  }
 
   // Only link the session if it really belongs to this user.
   let sessionId = null;

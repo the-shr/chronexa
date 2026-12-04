@@ -151,7 +151,7 @@ export async function teamOverview({ days = 7, now = new Date() } = {}) {
 }
 
 /** One employee, in depth: recent sessions, their tasks and their screenshots. */
-export async function employeeDetail(userId, { month = new Date(Date.now() + 21600000).toISOString().slice(0, 7) } = {}) {
+export async function employeeDetail(userId, { month = new Date(Date.now() + 21600000).toISOString().slice(0, 7), policy: suppliedPolicy } = {}) {
   const user = await prisma.user.findUnique({
     where: { id: String(userId || '') },
     select: { id: true, name: true, email: true, role: true, active: true, avatarPath: true, createdAt: true },
@@ -160,7 +160,7 @@ export async function employeeDetail(userId, { month = new Date(Date.now() + 216
   // OS owns canonical tasks. Keep their titles visible in historical Chronexa
   // sessions even if a task was temporarily unassigned and later restored.
   const { fetchTasks } = await import('./bmos.js');
-  const hubTasks = await fetchTasks(user.email, { status: 'all' });
+  const hubTasks = await fetchTasks(user.email, { status: 'all', titlesOnly: true });
   const hubTaskTitles = new Map((hubTasks || []).map((task) => [String(task.id), task.title]));
 
   const currentMonth = new Date(Date.now() + 21600000).toISOString().slice(0, 7);
@@ -187,7 +187,7 @@ export async function employeeDetail(userId, { month = new Date(Date.now() + 216
       },
     });
 
-  const policy = await effectivePolicy(user.id);
+  const policy = suppliedPolicy || await effectivePolicy(user.id);
   const monthSessions = sessions.filter(session => dutyDayFor(session.startedAt, policy.work).startsWith(selectedMonth));
   const countIdle = policy.idle.countIdleAsWork;
   const groups = new Map();
@@ -303,7 +303,7 @@ export async function deleteRecording(id) {
   });
   if (!row) return { error: 'That recording no longer exists' };
 
-  if (row.driveFileId) await deleteDriveFile(row.driveFileId).catch(() => {});
+  if (row.driveFileId) await deleteDriveFile(row.driveFileId);
   await prisma.recording.delete({ where: { id: row.id } });
   return { ok: true };
 }
@@ -320,7 +320,7 @@ export async function deleteScreenshot(id) {
   });
   if (!row) return { error: 'That screenshot no longer exists' };
 
-  await removeScreenshot(row.storagePath).catch(() => {});
+  await removeScreenshot(row.storagePath);
   await prisma.screenshot.delete({ where: { id: row.id } });
   return { ok: true };
 }

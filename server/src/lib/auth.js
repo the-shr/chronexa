@@ -33,10 +33,17 @@ export async function deviceFromRequest(request) {
   const device = await prisma.device.findUnique({ where: { token }, include: { user: true } });
   if (!device || !device.user.active) return null;
 
-  // Fire-and-forget: a failed heartbeat must not fail the upload.
-  prisma.device
-    .update({ where: { id: device.id }, data: { lastSeenAt: new Date() } })
-    .catch(() => {});
+  // Presence needs minute precision, not a write for every API/media request.
+  // Keep the lookup above fresh so deactivation/revocation still applies at once.
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - 60000);
+  if (!device.lastSeenAt || device.lastSeenAt <= cutoff) {
+    // The condition also coalesces concurrent requests and separate instances.
+    await prisma.device.updateMany({
+      where: { id: device.id, OR: [{ lastSeenAt: null }, { lastSeenAt: { lte: cutoff } }] },
+      data: { lastSeenAt: now },
+    }).catch(() => {});
+  }
 
   return device;
 }
@@ -109,10 +116,10 @@ export async function trackingDeviceFromRequest(request) {
   const device = await deviceFromRequest(request);
   return device && canViewEmployeeTracking(device.user) ? device : null;
 }
-export async function trackingUserScope(actor) {
+export async function trackingUserScope(actor, knownProfiles) {
   if (isChronexaAdmin(actor)) return null;
   if (!isProjectManager(actor) || !actor.active) return [];
-  const profiles = await fetchTeamProfiles(actor.email);
+  const profiles = knownProfiles === undefined ? await fetchTeamProfiles(actor.email) : knownProfiles;
   if (!Array.isArray(profiles)) return []; // fail closed if OS cannot verify the live role
   const users = await prisma.user.findMany({ select: { id: true, email: true, role: true, active: true, externalId: true, bmosRoleKeys: true, bmosIsSuperAdmin: true } });
   return users.filter(target => {

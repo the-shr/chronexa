@@ -4,6 +4,7 @@ const paths = require('./paths');
 const { dayBounds } = require('./workday');
 const { dutyDayFor } = require('./check-ins-core.cjs');
 const { JsonStore } = require('./jsonstore');
+const { RowJournal } = require('./row-journal');
 
 /**
  * Local record of everything the agent has captured. Kept as JSON so the app
@@ -14,12 +15,14 @@ let sessions = null;
 let screenshots = null;
 let recordings = null;
 let outbox = null;
+let sessionsRevision = 0;
+let totalsCache = null;
 
 function init() {
-  sessions = new JsonStore(paths.sessionsFile(), { rows: [] });
+  sessions = new RowJournal(paths.sessionsFile(), { rows: [] });
   screenshots = new JsonStore(paths.screenshotsFile(), { rows: [] });
   recordings = new JsonStore(paths.recordingsFile(), { rows: [] });
-  outbox = new JsonStore(paths.outboxFile(), { rows: [] });
+  outbox = new RowJournal(paths.outboxFile(), { rows: [] });
   // Close sessions left open by a power cut at their last saved checkpoint.
   // Never credit the unobserved time between the checkpoint and next launch.
   for (const row of [...sessions.read().rows]) {
@@ -49,6 +52,8 @@ function flushTracking() {
 /* ------------------------------- sessions ------------------------------- */
 
 function upsertSession(session) {
+  sessionsRevision++;
+  if (sessions.putRow) { sessions.putRow({ ...getSession(session.id), ...session }); return session; }
   sessions.update((data) => {
     const i = data.rows.findIndex((r) => r.id === session.id);
     if (i === -1) data.rows.unshift(session);
@@ -62,10 +67,12 @@ function listSessions({ limit = 100, since = null } = {}) {
   return sessions
     .read()
     .rows.filter((r) => (since ? r.startedAt >= since : true))
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     .slice(0, limit);
 }
 
 function getSession(id) {
+  if (sessions.getRow) return sessions.getRow(id);
   return sessions.read().rows.find((r) => r.id === id) || null;
 }
 
@@ -77,6 +84,8 @@ function getSession(id) {
  */
 function totalsOnDay(date = new Date(), { excludeId = null, work = null, remoteRows = [] } = {}) {
   const [start, end] = dayBounds(date);
+  const cacheKey = JSON.stringify([sessionsRevision, start, excludeId, work]);
+  if (totalsCache?.key === cacheKey && totalsCache.remote === remoteRows) return { ...totalsCache.value };
   const key = new Date(start + 21600000).toISOString().slice(0, 10);
   const rows = new Map(remoteRows.map(row => [row.id, row]));
   for (const row of sessions.read().rows) {
@@ -91,7 +100,8 @@ function totalsOnDay(date = new Date(), { excludeId = null, work = null, remoteR
     totals.activeSeconds += row.activeSeconds || 0;
     totals.idleSeconds += row.idleSeconds || 0;
   }
-  return totals;
+  totalsCache = { key: cacheKey, remote: remoteRows, value: totals };
+  return { ...totals };
 }
 
 /** Per-day totals for the last `days` days, oldest first -- feeds the weekly chart. */
@@ -205,6 +215,10 @@ function drainUploadedRecordings(keep = 5) {
 /* -------------------------------- outbox -------------------------------- */
 
 function enqueue(item) {
+  if (outbox.putRow) {
+    outbox.putRow({ ...item, payload: { ...item.payload }, queuedAt: new Date().toISOString(), attempts: 0 });
+    return;
+  }
   outbox.update((data) => {
     const existing = data.rows.findIndex((row) => row.id === item.id);
     const next = { ...item, payload: { ...item.payload }, queuedAt: new Date().toISOString(), attempts: 0 };
@@ -219,8 +233,13 @@ function peekOutbox(limit = 20) {
 }
 
 function dropOutbox(ids) {
+  if (!ids.length) return;
   const set = new Set(ids.map((item) => typeof item === 'string' ? item : item.id));
   const sent = new Map(ids.filter((item) => typeof item !== 'string').map((item) => [item.id, JSON.stringify(item.payload)]));
+  if (outbox.removeRows) {
+    outbox.removeRows(outbox.read().rows.filter(row => set.has(row.id) && (!sent.has(row.id) || JSON.stringify(row.payload) === sent.get(row.id))).map(row => row.id));
+    return;
+  }
   outbox.update((data) => {
     data.rows = data.rows.filter((r) => !set.has(r.id) || (sent.has(r.id) && JSON.stringify(r.payload) !== sent.get(r.id)));
     return data;
@@ -228,9 +247,20 @@ function dropOutbox(ids) {
 }
 
 function bumpAttempts(ids) {
+  if (!ids.length) return;
   const set = new Set(ids);
+  if (outbox.putRow) {
+    for (const row of outbox.read().rows) if (set.has(row.id)) {
+      const attempts = (row.attempts || 0) + 1;
+      outbox.putRow({ ...row, attempts, nextAttemptAt: Date.now() + Math.min(3600000, 30000 * 2 ** Math.min(attempts - 1, 7)) * (0.8 + Math.random() * 0.4) });
+    }
+    return;
+  }
   outbox.update((data) => {
-    for (const row of data.rows) if (set.has(row.id)) row.attempts += 1;
+    for (const row of data.rows) if (set.has(row.id)) {
+      row.attempts = (row.attempts || 0) + 1;
+      row.nextAttemptAt = Date.now() + Math.min(3600000, 30000 * 2 ** Math.min(row.attempts - 1, 7)) * (0.8 + Math.random() * 0.4);
+    }
     return data;
   });
 }

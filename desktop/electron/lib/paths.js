@@ -23,6 +23,7 @@ const paths = {
   root,
   settingsFile: () => path.join(root(), 'settings.json'),
   authFile: () => path.join(root(), 'auth.json'),
+  attendanceFile: () => path.join(root(), 'attendance.json'),
   sessionsFile: () => path.join(root(), 'sessions.json'),
   screenshotsFile: () => path.join(root(), 'screenshots.json'),
   recordingsFile: () => path.join(root(), 'recordings.json'),

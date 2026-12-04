@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { pollWhileVisible } from './visible-poll.js';
+import { useViewRefresh } from './view-refresh.js';
 
 export function usePolicy() {
   const [data, setData] = useState(null);
@@ -11,11 +13,10 @@ export function usePolicy() {
     catch (err) { setError(err); }
     finally { setLoading(false); }
   }, []);
+  useViewRefresh(reload);
 
   useEffect(() => {
-    reload();
-    const id = setInterval(reload, 60000);
-    return () => clearInterval(id);
+    return pollWhileVisible(reload, 5 * 60000);
   }, [reload]);
 
   const save = useCallback(async (patch) => {
@@ -59,6 +60,7 @@ function useAdminRead(loader, deps = [], enabled = true) {
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, enabled]);
+  useViewRefresh(reload);
   useEffect(() => {
     setData(null); setError(null);
     if (enabled) reload();
@@ -70,13 +72,13 @@ function useAdminRead(loader, deps = [], enabled = true) {
 
 export function useRoster(period = 'month') {
   const result = useAdminRead(() => window.api.admin.employees(period), [period]);
-  useEffect(() => { const timer = setInterval(result.reload, 60000); return () => clearInterval(timer); }, [result.reload]);
+  useEffect(() => pollWhileVisible(result.reload, 60000, { immediate: false }), [result.reload]);
   return { ...result, users: result.data?.users || [] };
 }
 
 export function useEmployee(id, month) {
   const result = useAdminRead(() => window.api.admin.employee(id, month), [id, month], Boolean(id));
-  useEffect(() => { if (!id) return; const timer = setInterval(result.reload, 60000); return () => clearInterval(timer); }, [id, result.reload]);
+  useEffect(() => { if (!id) return; return pollWhileVisible(result.reload, 60000, { immediate: false }); }, [id, result.reload]);
   return result;
 }
 
@@ -90,9 +92,9 @@ export function useRecordings(userId, enabled = true) {
   return { ...result, rows: result.data?.recordings || [] };
 }
 
-export function useImage(id) {
+export function useImage(id, thumbnail = false) {
   const [url, setUrl] = useState(null);
-  useEffect(() => { let live = true; window.api.admin.image(id).then((value) => live && setUrl(value)).catch(() => live && setUrl(null)); return () => { live = false; }; }, [id]);
+  useEffect(() => { let live = true; window.api.admin.image(id, thumbnail).then((value) => live && setUrl(value)).catch(() => live && setUrl(null)); return () => { live = false; }; }, [id, thumbnail]);
   return url;
 }
 

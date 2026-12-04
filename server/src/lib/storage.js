@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
 
 /**
  * Screenshot storage with two drivers.
@@ -75,7 +77,7 @@ const localDriver = {
   async remove(reference) {
     const absolute = resolveLocal(reference);
     if (!absolute) return;
-    await fs.unlink(absolute).catch(() => {});
+    await fs.unlink(absolute).catch(error => { if (error.code !== 'ENOENT') throw error; });
   },
 };
 
@@ -136,8 +138,8 @@ const r2Driver = {
       await (
         await s3Client()
       ).send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET, Key: stripScheme(reference) }));
-    } catch {
-      /* non-fatal */
+    } catch (error) {
+      if (error?.$metadata?.httpStatusCode !== 404 && error?.name !== 'NoSuchKey') throw error;
     }
   },
 };
@@ -171,6 +173,26 @@ export async function putObject(key, bytes, contentType = 'image/jpeg') {
 export async function getObject(reference) {
   if (!reference) return null;
   return driverFor(reference).get(reference);
+}
+
+export async function getObjectStream(reference) {
+  if (!reference) return null;
+  if (reference.startsWith('r2:')) {
+    const { GetObjectCommand } = await import('@aws-sdk/client-s3');
+    try {
+      const result = await (await s3Client()).send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET, Key: stripScheme(reference) }));
+      return result.Body ? { body: result.Body.transformToWebStream(), length: result.ContentLength } : null;
+    } catch (error) {
+      if (error?.$metadata?.httpStatusCode === 404 || error?.name === 'NoSuchKey') return null;
+      throw error;
+    }
+  }
+  const absolute = resolveLocal(reference);
+  if (!absolute) return null;
+  try {
+    const info = await fs.stat(absolute);
+    return { body: Readable.toWeb(createReadStream(absolute)), length: info.size };
+  } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
 export async function removeObject(reference) {

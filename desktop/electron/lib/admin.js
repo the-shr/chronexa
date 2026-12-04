@@ -4,6 +4,7 @@
 const settings = require('./settings');
 const auth = require('./auth');
 const { ReadCache } = require('./read-cache');
+const { ByteCache } = require('./byte-cache');
 const reads = new ReadCache();
 auth.on('changed', () => { reads.clear(); imageCache.clear(); clipCache.clear(); avatarCache.clear(); avatarRequests.clear(); });
 
@@ -11,8 +12,8 @@ function base() { return settings.get().sync.serverUrl; }
 function canManage() { return Boolean(auth.get().user?.canManageTrackingPolicy); }
 function canView() { return canManage() || Boolean(auth.get().user?.canViewEmployeeTracking); }
 function allowed(method, path) { return canManage() || (canView() && method === 'GET' && /^\/api\/agent\/admin\/(employees(?:\/|\?|$)|screenshots(?:\?|$)|recordings(?:\?|$))/.test(path)); }
-const imageCache = new Map();
-const clipCache = new Map();
+const imageCache = new ByteCache(16 * 1024 * 1024, 80);
+const clipCache = new ByteCache(32 * 1024 * 1024, 6);
 const avatarCache = new Map();
 const avatarRequests = new Map();
 
@@ -46,6 +47,7 @@ async function fetchRequest(method, body, path) {
 }
 
 module.exports = {
+  clearReadCache() { reads.clear(); },
   init() {
     setTimeout(() => {
       if (canManage()) module.exports.policy({ force: true }).catch(() => {});
@@ -92,24 +94,32 @@ module.exports = {
     if (userId) params.set('userId', userId);
     return request('GET', null, `/api/agent/admin/recordings?${params}`);
   },
-  async image(id) {
-    const key = String(id || '');
+  async image(input) {
+    const id = typeof input === 'object' ? input.id : input;
+    const thumbnail = typeof input === 'object' && input.thumbnail;
+    if (!auth.isSignedIn() || !canView()) throw new Error('Employee access required.');
+    const token = auth.get().token;
+    const key = `${id || ''}:${thumbnail ? 'thumb' : 'original'}`;
     if (!key) return null;
     if (imageCache.has(key)) return imageCache.get(key);
-    const res = await fetch(`${base()}/api/image/${encodeURIComponent(key)}`, { headers: auth.authHeaders() });
+    const res = await fetch(`${base()}/api/image/${encodeURIComponent(id)}${thumbnail ? '?thumbnail=1' : ''}`, { headers: auth.authHeaders(), signal: AbortSignal.timeout(30000) });
     if (!res.ok) return null;
     const data = `data:${res.headers.get('content-type') || 'image/jpeg'};base64,${Buffer.from(await res.arrayBuffer()).toString('base64')}`;
+    if (auth.get().token !== token || !auth.isSignedIn()) throw new Error('Account changed.');
     if (imageCache.size >= 80) imageCache.delete(imageCache.keys().next().value);
     imageCache.set(key, data);
     return data;
   },
   async clip(id) {
+    if (!auth.isSignedIn() || !canView()) throw new Error('Employee access required.');
+    const token = auth.get().token;
     const key = String(id || '');
     if (!key) return null;
     if (clipCache.has(key)) return clipCache.get(key);
-    const res = await fetch(`${base()}/api/recording/${encodeURIComponent(key)}`, { headers: auth.authHeaders() });
+    const res = await fetch(`${base()}/api/recording/${encodeURIComponent(key)}`, { headers: auth.authHeaders(), signal: AbortSignal.timeout(60000) });
     if (!res.ok) return null;
     const data = `data:${res.headers.get('content-type') || 'video/webm'};base64,${Buffer.from(await res.arrayBuffer()).toString('base64')}`;
+    if (auth.get().token !== token || !auth.isSignedIn()) throw new Error('Account changed.');
     if (clipCache.size >= 6) clipCache.delete(clipCache.keys().next().value);
     clipCache.set(key, data);
     return data;

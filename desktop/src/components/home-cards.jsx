@@ -467,13 +467,21 @@ function CompactTask({ task, child, selected, tracking, checkedIn, childrenCount
   </div>;
 }
 
-export function TaskViewer({ task, snapshot, busy, checkedIn = true, onClose, onComment, onRequestSubmit, onTrack }) {
+export function TaskViewer({ task: summary, snapshot, busy, checkedIn = true, onClose, onComment, onRequestSubmit, onTrack }) {
   const [comment, setComment] = useState('');
+  const [details, setDetails] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  useEffect(() => {
+    let live = true; setDetails(null); setLoadError('');
+    if (summary.summary) window.api.tasks.detail(summary.id).then(value => { if (live) setDetails(value); }).catch(error => { if (live) setLoadError(error.message); });
+    return () => { live = false; };
+  }, [summary.id, summary.updatedAt, summary]);
+  const task = details || summary;
   const trackingThis = snapshot.session?.taskId === task.id && ['running', 'paused'].includes(snapshot.state);
   return <div className="lightbox" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="task-viewer">
     <header><div><span className="card-kicker">{task.parentTitle ? `Under ${task.parentTitle}` : 'Task details'}</span><h2>{task.title}</h2><p>{[task.projectName, task.clientName].filter(Boolean).join(' · ')}</p></div><button className="viewer-close" onClick={onClose}>×</button></header>
     <div className="viewer-meta">{task.hubStatus && <span>{task.hubStatus.replaceAll('_', ' ')}</span>}<span>{task.priority} priority</span>{task.dueAt && <span>Due {new Date(task.dueAt).toLocaleString()}</span>}</div>
-    <section><h3>Description</h3><p className="viewer-description">{task.description || 'No description added.'}</p></section>
+    <section><h3>Description</h3><p className="viewer-description">{loadError || (task.summary ? 'Loading task details…' : task.description || 'No description added.')}</p></section>
     <section><h3>Files & links</h3><div className="viewer-resources">{(task.resources || []).map((item) => <button key={item.id} onClick={() => window.api.app.openUpdate(item.url)}><span>{item.name}</span><small>{String(item.type || 'file').replaceAll('_', ' ')}</small></button>)}{!task.resources?.length && <p className="empty">No files or links.</p>}</div></section>
     <section className="viewer-comments"><h3>Comments</h3><div>{(task.comments || []).map((item) => <article key={item.id}><strong>{item.author?.name || 'Team member'}</strong><time>{new Date(item.createdAt).toLocaleString()}</time><p>{item.body}</p></article>)}{!task.comments?.length && <p className="empty">No comments yet.</p>}</div><form onSubmit={(event) => { event.preventDefault(); const body = comment.trim(); if (!body) return; onComment(body); setComment(''); }}><textarea value={comment} onChange={(event) => setComment(event.target.value)} placeholder="Add a comment" rows="2" /><button className="btn primary" disabled={busy || !comment.trim()}>Comment</button></form></section>
     {task.status === 'open' ? <div className="viewer-actions"><button className="btn primary" disabled={busy || trackingThis || !checkedIn} onClick={onTrack}><IconPlay width={14} /> {trackingThis ? 'Tracking now' : checkedIn ? 'Track this task' : 'Check in first'}</button><button className="btn" disabled={busy} onClick={onRequestSubmit}><IconCheck width={14} /> Submit work</button></div> : <p className="viewer-task-status">{task.status === 'pending_approval' ? 'Pending approval' : 'Completed'}</p>}

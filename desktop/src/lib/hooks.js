@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
+import { pollWhileVisible } from './visible-poll.js';
 
 /**
  * Live tracker snapshot, pushed from the main process every second.
  * Returns the error too: without it a failed IPC call left the caller with a
  * null snapshot forever, which rendered as an empty window with no clue why.
  */
-export function useTrackerState() {
+export function useTrackerState(enabled = true) {
   const [state, setState] = useState({ snapshot: null, error: null });
 
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
     window.api.tracker
       .snapshot()
@@ -19,7 +21,7 @@ export function useTrackerState() {
       alive = false;
       off();
     };
-  }, []);
+  }, [enabled]);
 
   return state;
 }
@@ -73,10 +75,11 @@ export function useDailyTotals(days = 7) {
     const load = () => window.api.history.daily(days).then((r) => alive && setRows(r));
     load();
     // Cheap enough to re-read on a timer; the numbers move once a second.
-    const id = setInterval(load, 30000);
+    const stop = pollWhileVisible(load, 30000, { immediate: false });
+    window.addEventListener('chronexa-refresh', load);
     return () => {
       alive = false;
-      clearInterval(id);
+      stop(); window.removeEventListener('chronexa-refresh', load);
     };
   }, [days]);
 
@@ -90,10 +93,11 @@ export function useSessions(limit = 200) {
     let alive = true;
     const load = () => window.api.history.sessions({ limit }).then((r) => alive && setRows(r));
     load();
-    const id = setInterval(load, 15000);
+    const stop = pollWhileVisible(load, 15000, { immediate: false });
+    window.addEventListener('chronexa-refresh', load);
     return () => {
       alive = false;
-      clearInterval(id);
+      stop(); window.removeEventListener('chronexa-refresh', load);
     };
   }, [limit]);
 

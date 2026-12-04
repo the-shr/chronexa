@@ -1,5 +1,8 @@
 import { deviceFromRequest } from '@/lib/auth.js';
 import * as bmos from '@/lib/bmos.js';
+import { effectivePolicy } from '@/lib/policy.js';
+import { todayForDevice } from '@/lib/today.js';
+import { createHash } from 'node:crypto';
 
 // MacroBex OS priority -> Chronexa's three levels.
 const HUB_PRIORITY = { URGENT: 'high', HIGH: 'high', MEDIUM: 'normal', LOW: 'low' };
@@ -35,6 +38,7 @@ function serialiseHubTask(t) {
     comments: t.comments || [],
     completedAt: COMPLETE.has(t.status) ? t.updatedAt : null,
     updatedAt: t.updatedAt || null,
+    summary: Boolean(t.summary),
   };
 }
 
@@ -49,9 +53,20 @@ export async function GET(request) {
   // Resolve the canonical BM OS identity from the account email on every sync.
   // A fresh BM OS database can legitimately issue a new user ID while an
   // installed Chronexa client still holds the previous mirrored ID.
-  const hubTasks = await bmos.fetchTasks(device.user.email, { status: 'all' });
+  const params = new URL(request.url).searchParams;
+  const result = await bmos.fetchTasks(device.user.email, { status: 'all', withAttendance: true, summary: params.get('summary') === '1', taskId: params.get('taskId') });
+  if (result?.error) return Response.json({ error: result.error, code: result.code }, { status: [401, 403].includes(result.status) ? 403 : 503 });
+  const hubTasks = Array.isArray(result) ? result : result?.tasks;
   if (!hubTasks) return Response.json({ error: 'MacroBex OS is temporarily unavailable.' }, { status: 503 });
-  return Response.json({ tasks: hubTasks.map(serialiseHubTask) });
+  let workspace;
+  if (new URL(request.url).searchParams.get('sync') === '1') {
+    const policy = await effectivePolicy(device.userId, device.user.overrides);
+    workspace = { policy, today: await todayForDevice(device, policy) };
+  }
+  const tasks = hubTasks.map(serialiseHubTask);
+  const revision = createHash('sha256').update(JSON.stringify(tasks)).digest('hex');
+  const unchanged = params.get('summary') === '1' && request.headers.get('x-chronexa-task-revision') === revision;
+  return Response.json({ ...(unchanged ? { unchanged: true } : { tasks }), revision, attendance: result?.attendance, ...workspace }, { headers: { 'cache-control': 'no-store' } });
 }
 
 /** Task authoring belongs exclusively to MacroBex OS. */

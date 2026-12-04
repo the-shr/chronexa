@@ -48,9 +48,10 @@ async function capture({ sessionId, activityPercent = null }) {
     { width: 1280, height: 720 },
   );
 
+  const scale = Math.min(1, cfg.maxWidth / request.width);
   const sources = await desktopCapturer.getSources({
     types: ['screen'],
-    thumbnailSize: request,
+    thumbnailSize: { width: Math.max(1, Math.round(request.width * scale)), height: Math.max(1, Math.round(request.height * scale)) },
     fetchWindowIcons: false,
   });
 

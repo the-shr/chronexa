@@ -2,6 +2,7 @@
 
 const { EventEmitter } = require('node:events');
 const { randomUUID } = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 const { powerMonitor } = require('electron');
 
 const settings = require('./settings');
@@ -16,6 +17,7 @@ const TICK_MS = 1000;
 const PERSIST_EVERY_TICKS = 15;
 /** A sample counts as "active" if input happened within this many seconds. */
 const ACTIVITY_SAMPLE_SECONDS = 60;
+const EMPTY_ROWS = [];
 
 /**
  * The tracker is a one-second state machine.
@@ -54,8 +56,9 @@ class Tracker extends EventEmitter {
     this.resumePromptShown = false;
     this.lastIdleSample = null;
     this.nextShotAt = 0;
-    this.activitySamples = [];
+    this.activitySamples = { active: 0, total: 0 };
     this.capturing = false;
+    this.captureEpoch = 0;
   }
 
   /* ------------------------------ lifecycle ----------------------------- */
@@ -70,7 +73,8 @@ class Tracker extends EventEmitter {
     };
     db.upsertSession(this.session);
     this.resumePromptShown = false; this.lastIdleSample = null; this.presenceConfirmedAt = null;
-    this.state = 'running'; this.idlePhase = 'active'; this.activitySamples = []; this.ticks = 0;
+    this.state = 'running'; this.idlePhase = 'active'; this.activitySamples = { active: 0, total: 0 }; this.ticks = 0;
+    this.lastTickAt = performance.now();
     this.scheduleNextShot(); this.timer = setInterval(() => this.tick(), TICK_MS);
     log.info('tracker: started session', this.session.id, taskId ? `task=${taskId}` : 'general');
     this.emitState();
@@ -138,6 +142,10 @@ class Tracker extends EventEmitter {
 
   tick() {
     if (this.state !== 'running' || !this.session) return;
+    const tickAt = performance.now();
+    const seconds = Math.max(0, Math.floor((tickAt - this.lastTickAt) / 1000));
+    if (!seconds) return;
+    this.lastTickAt += seconds * 1000;
 
     const cfg = settings.get();
     if (dayKey(this.session.startedAt) !== dayKey()) {
@@ -161,7 +169,8 @@ class Tracker extends EventEmitter {
     const sinceConfirmation = this.presenceConfirmedAt === null ? reportedIdle : Math.max(0, Math.floor((now - this.presenceConfirmedAt) / 1000));
     const systemIdle = Math.min(reportedIdle, sinceConfirmation);
 
-    this.activitySamples.push(systemIdle < ACTIVITY_SAMPLE_SECONDS ? 1 : 0);
+    this.activitySamples.total += seconds;
+    if (systemIdle < ACTIVITY_SAMPLE_SECONDS) this.activitySamples.active += seconds;
 
     if (this.idlePhase === 'idle') {
       // Only a new input AFTER timeout opens the prompt. Input never resumes work.
@@ -170,9 +179,9 @@ class Tracker extends EventEmitter {
         this.emit('idle-returned');
       }
       this.lastIdleSample = reportedIdle;
-      this.session.idleSeconds += 1;
+      this.session.idleSeconds += seconds;
     } else if (!cfg.idle.enabled) {
-      this.session.activeSeconds += 1;
+      this.session.activeSeconds += seconds;
     } else {
       const threshold = cfg.idle.thresholdMinutes * 60;
 
@@ -184,15 +193,15 @@ class Tracker extends EventEmitter {
           this.closeWarning();
           this.emit('idle-resolved');
         }
-        this.session.activeSeconds += 1;
+        this.session.activeSeconds += seconds;
       } else {
         if (this.idlePhase === 'active') this.enterIdle(cfg, now);
         if (this.idlePhase === 'warning') {
-          this.session.activeSeconds += 1;
+          this.session.activeSeconds += seconds;
           const pending = this.idleReview.get(this.session.id) || 0;
-          this.idleReview.set(this.session.id, pending + 1);
-          this.session.pendingIdleSeconds = pending + 1;
-        } else this.session.idleSeconds += 1;
+          this.idleReview.set(this.session.id, pending + seconds);
+          this.session.pendingIdleSeconds = pending + seconds;
+        } else this.session.idleSeconds += seconds;
 
         if (this.idlePhase === 'warning' && now >= this.warningDeadline) {
           this.resolveIdleReview(false);
@@ -211,8 +220,8 @@ class Tracker extends EventEmitter {
       this.captureNow().catch((err) => log.error('tracker: capture failed', err));
     }
 
-    this.ticks += 1;
-    if (this.ticks % PERSIST_EVERY_TICKS === 0) this.persist();
+    this.ticks += seconds;
+    if (this.ticks >= PERSIST_EVERY_TICKS) { this.ticks %= PERSIST_EVERY_TICKS; this.persist(); }
     this.emitState();
   }
 
@@ -289,15 +298,25 @@ class Tracker extends EventEmitter {
 
   async captureNow() {
     if (this.capturing || !this.session) return null;
+    const session = this.session;
+    const captureEpoch = this.captureEpoch;
     this.capturing = true;
     this.scheduleNextShot();
     try {
       const rows = await screenshots.capture({
-        sessionId: this.session.id,
+        sessionId: session.id,
         activityPercent: this.consumeActivityPercent(),
       });
+      if (captureEpoch !== this.captureEpoch) {
+        for (const row of rows) screenshots.remove(row);
+        return null;
+      }
       db.addScreenshots(rows);
-      this.session.screenshotCount += rows.length;
+      const stored = db.getSession(session.id) || session;
+      const updated = { ...stored, screenshotCount: (stored.screenshotCount || 0) + rows.length, synced: false };
+      if (this.session?.id === session.id) this.session.screenshotCount = updated.screenshotCount;
+      db.upsertSession(updated);
+      db.enqueue({ id: `session:${session.id}`, type: 'session', payload: updated });
       for (const row of rows) {
         db.enqueue({ id: `screenshot:${row.id}`, type: 'screenshot', payload: { id: row.id } });
       }
@@ -310,10 +329,9 @@ class Tracker extends EventEmitter {
   }
 
   consumeActivityPercent() {
-    if (!this.activitySamples.length) return null;
-    const sum = this.activitySamples.reduce((a, b) => a + b, 0);
-    const percent = Math.round((sum / this.activitySamples.length) * 100);
-    this.activitySamples = [];
+    if (!this.activitySamples.total) return null;
+    const percent = Math.round(this.activitySamples.active / this.activitySamples.total * 100);
+    this.activitySamples = { active: 0, total: 0 };
     return percent;
   }
 
@@ -332,7 +350,7 @@ class Tracker extends EventEmitter {
   snapshot() {
     const cfg = settings.get();
     const dutyDate = dutyDayFor(new Date(), cfg.work);
-    const remoteRows = this.remoteToday?.date === dutyDate ? this.remoteToday.sessions : [];
+    const remoteRows = this.remoteToday?.date === dutyDate ? this.remoteToday.sessions : EMPTY_ROWS;
     const today = db.totalsOnDay(new Date(`${dutyDate}T12:00:00+06:00`), { excludeId: this.session?.id, work: cfg.work, remoteRows });
     const activeSeconds = today.activeSeconds + (this.session?.activeSeconds || 0);
     const idleSeconds = today.idleSeconds + (this.session?.idleSeconds || 0);

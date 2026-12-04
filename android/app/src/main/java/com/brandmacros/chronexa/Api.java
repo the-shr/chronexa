@@ -21,6 +21,8 @@ final class Api {
   HttpURLConnection con=connection(c,path,method);
   try{if(body!=null){con.setDoOutput(true);con.setRequestProperty("Content-Type","application/json");try(OutputStream out=con.getOutputStream()){out.write(body.toString().getBytes("UTF-8"));}}
    int status=con.getResponseCode();InputStream in=status<400?con.getInputStream():con.getErrorStream();ByteArrayOutputStream bytes=new ByteArrayOutputStream();if(in!=null){try(in){TrackingService.copy(in,bytes);}}String text=in==null?"{}":bytes.toString("UTF-8");JSONObject data=new JSONObject(text);
+   if(status==401||status==403)AttendanceProof.invalidate(c,System.currentTimeMillis());
+   if(status==403&&"ACCOUNT_INACTIVE".equals(data.optString("code"))&&TrackingService.instance!=null){TrackingService live=TrackingService.instance;live.handler.post(()->live.pause("android-account-or-update-required"));}
    if(status>=400)throw new Failure(status,data.optString("error","Request failed ("+status+")"));return data;
   }finally{con.disconnect();}
  }
@@ -30,6 +32,6 @@ final class Api {
    out.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"meta\"\r\n\r\n"+meta+"\r\n--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"capture"+(mime.equals("image/jpeg")?".jpg":".mp4")+"\"\r\nContent-Type: "+mime+"\r\n\r\n").getBytes("UTF-8"));
    try(InputStream in=new FileInputStream(file)){TrackingService.copy(in,out);}out.write(("\r\n--"+boundary+"--\r\n").getBytes("UTF-8"));
   }
-  try{int status=con.getResponseCode();if(status>=400)throw new Failure(status,"Capture upload failed ("+status+")");}finally{con.disconnect();}
+  try{int status=con.getResponseCode();if(status==401||status==403)AttendanceProof.invalidate(c,System.currentTimeMillis());if(status>=400)throw new Failure(status,"Capture upload failed ("+status+")");}finally{con.disconnect();}
  }
 }

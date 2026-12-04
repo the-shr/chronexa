@@ -18,7 +18,7 @@ public class MainActivity extends Activity {
  String startRequest; JSONObject startPayload; boolean startNeedsCapture; volatile boolean overlayResumeRequested;
  AlertDialog startDialog;
  int nextPermissionRequest=100, overlayRequest, captureRequest;
- volatile CachedResponse policyResponse, attendanceResponse;
+ volatile CachedResponse policyResponse;
  static final class CachedResponse {
   final String token;
   final JSONObject data;
@@ -54,14 +54,23 @@ public class MainActivity extends Activity {
    switch(method){
     case "account": {JSONObject saved=Store.read(MainActivity.this,"account");result=new JSONObject().put("user",saved.optJSONObject("user")).put("signedIn",!saved.optString("token").isEmpty()).put("version",BuildConfig.VERSION_NAME);break;}
     case "login": {if(!Store.read(MainActivity.this,"account").optString("token").isEmpty())throw new Exception("Sign out before changing accounts.");if(TrackingService.isRunning())throw new Exception("Pause tracking before changing accounts.");JSONObject body=new JSONObject().put("email",payload.getString("email")).put("password",payload.getString("password")).put("deviceName",Build.MANUFACTURER+" "+Build.MODEL+" Android").put("platform","android");JSONObject account=Api.json(MainActivity.this,"/api/agent/login","POST",body);Store.save(MainActivity.this,"account",account);SyncWorker.initialize(MainActivity.this);result=new JSONObject().put("user",account.getJSONObject("user"));break;}
-    case "logout": {if(TrackingService.isRunning())throw new Exception("Pause tracking before signing out.");if(TrackingService.pending(MainActivity.this)>0)throw new Exception("Sync pending time and captures before signing out.");Store.save(MainActivity.this,"account",new JSONObject());for(String name:new String[]{"timer","history","policy","health","sync-state","activity-today"})Store.save(MainActivity.this,name,new JSONObject());result=new JSONObject();break;}
+    case "logout": {if(TrackingService.isRunning())throw new Exception("Pause tracking before signing out.");if(TrackingService.pending(MainActivity.this)>0)throw new Exception("Sync pending time and captures before signing out.");Store.save(MainActivity.this,"account",new JSONObject());for(String name:new String[]{"timer","history","policy","health","sync-state","activity-today","attendance-proof"})Store.save(MainActivity.this,name,new JSONObject());result=new JSONObject();break;}
     case "request": {String path=payload.getString("path");String verb=payload.optString("method","GET");if(!path.startsWith("/api/agent/")||!(verb.equals("GET")||verb.equals("PATCH")||(verb.equals("POST")&&(path.matches("/api/agent/tasks/[A-Za-z0-9_%:-]+/comments")||path.equals("/api/agent/attendance")))))throw new Exception("Unsupported request");
      String token=Store.read(MainActivity.this,"account").optString("token");
-     JSONObject response=Api.json(MainActivity.this,path,verb,payload.optJSONObject("body"));
+     boolean attendancePath=path.equals("/api/agent/attendance");
+     JSONObject response=attendancePath&&!payload.optBoolean("force")?AttendanceProof.get(MainActivity.this,token,Store.read(MainActivity.this,"policy")):null;
+     boolean fetched=response==null;
+     long attendanceVersion=attendancePath&&fetched?AttendanceProof.begin(verb.equals("POST")):0;
+     if(fetched)response=Api.json(MainActivity.this,path,verb,payload.optJSONObject("body"));
      if(token.equals(Store.read(MainActivity.this,"account").optString("token"))){
       if(path.equals("/api/agent/activity?scope=today")&&response.has("date"))cacheToday(response);
-      if(path.equals("/api/agent/policy"))policyResponse=new CachedResponse(token,response);
-      if(path.equals("/api/agent/attendance"))attendanceResponse=new CachedResponse(token,response);
+      if(path.equals("/api/agent/policy")){policyResponse=new CachedResponse(token,response);Store.save(MainActivity.this,"policy",response);AttendanceProof.get(MainActivity.this,token,response);}
+      if(attendancePath&&fetched)AttendanceProof.save(MainActivity.this,token,Store.read(MainActivity.this,"policy"),response,attendanceVersion);
+      if(path.startsWith("/api/agent/tasks")&&response.has("attendance"))AttendanceProof.observe(MainActivity.this,token,Store.read(MainActivity.this,"policy"),response.getJSONObject("attendance"));
+     }
+     if(token.equals(Store.read(MainActivity.this,"account").optString("token"))&&path.startsWith("/api/agent/tasks?sync=1")){
+      if(response.has("policy")){JSONObject policy=response.getJSONObject("policy");Store.save(MainActivity.this,"policy",policy);Store.save(MainActivity.this,"policy-fresh",new JSONObject().put("token",token).put("at",android.os.SystemClock.elapsedRealtime()));policyResponse=new CachedResponse(token,policy);}
+      if(response.has("today"))cacheToday(response.getJSONObject("today"));
      }
      result=response;break;}
     case "floating": {JSONObject preferences=Store.read(MainActivity.this,"preferences");if(!preferences.has("floating"))preferences.put("floating",true);if(payload.has("enabled")){boolean enabled=payload.getBoolean("enabled");preferences.put("floating",enabled);Store.save(MainActivity.this,"preferences",preferences);if(enabled&&!android.provider.Settings.canDrawOverlays(MainActivity.this))runOnUiThread(()->startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,android.net.Uri.parse("package:"+getPackageName()))));if(TrackingService.instance!=null&&TrackingService.instance.floating!=null)TrackingService.instance.floating.refresh();}result=preferences;break;}
@@ -95,15 +104,31 @@ public class MainActivity extends Activity {
   }catch(Exception e){reply(id,false,e.getMessage()==null?"Action failed":e.getMessage());}});}
  }
  JSONObject startAttendancePolicy;
- boolean checkedInForPeriod(JSONObject attendance,JSONObject policy)throws Exception{
+ static org.json.JSONArray attendanceSegments(JSONObject policy)throws Exception{
   JSONObject work=policy.optJSONObject("work");org.json.JSONArray segments=work==null?null:work.optJSONArray("segments");
   if(segments==null||segments.length()==0){segments=new org.json.JSONArray();segments.put(new JSONObject().put("start",work==null?"09:00":work.optString("officeStart","09:00")).put("end",work==null?"17:00":work.optString("officeEnd","17:00")));}
-  long current=periodStartFor(System.currentTimeMillis(),segments);
-  org.json.JSONArray punches=attendance.optJSONArray("recentPunches");if(punches==null)punches=attendance.optJSONArray("punches");if(punches==null)return false;
-  for(int i=0;i<punches.length();i++){String stamp=punches.getJSONObject(i).getString("checkedInAt");if(periodStartFor(java.time.Instant.parse(stamp).toEpochMilli(),segments)==current)return true;}
-  return false;
+  return segments;
  }
- long periodStartFor(long stamp,org.json.JSONArray segments)throws Exception{
+ static boolean checkedInForPeriod(JSONObject attendance,JSONObject policy)throws Exception{
+  return checkedPeriodStart(attendance,policy,System.currentTimeMillis())!=Long.MIN_VALUE;
+ }
+ static long checkedPeriodStart(JSONObject attendance,JSONObject policy,long now)throws Exception{
+  org.json.JSONArray segments=attendanceSegments(policy);
+  long current=periodStartFor(now,segments);
+  org.json.JSONArray punches=attendance.optJSONArray("recentPunches");if(punches==null)punches=attendance.optJSONArray("punches");if(punches==null)return Long.MIN_VALUE;
+  java.util.HashSet<Long> starts=new java.util.HashSet<>();
+  for(int i=0;i<punches.length();i++)starts.add(periodStartFor(java.time.Instant.parse(punches.getJSONObject(i).getString("checkedInAt")).toEpochMilli(),segments));
+  if(starts.contains(current))return current;
+  if(current>now){
+   java.time.ZoneId zone=java.time.ZoneId.of("Asia/Dhaka");
+   long midnight=java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli();
+   long previous=Long.MIN_VALUE;
+   for(int i=0;i<segments.length();i++){JSONObject row=segments.getJSONObject(i);int from=minuteOf(row.getString("start")),to=minuteOf(row.getString("end"));long start=midnight+from*60000L;if(start<=now)previous=Math.max(previous,start);if(to<from&&start-86400000L<=now)previous=Math.max(previous,start-86400000L);}
+   if(starts.contains(previous))return previous;
+  }
+  return Long.MIN_VALUE;
+ }
+ static long periodStartFor(long stamp,org.json.JSONArray segments)throws Exception{
   java.time.ZoneId zone=java.time.ZoneId.of("Asia/Dhaka");
   java.time.LocalDate date=java.time.Instant.ofEpochMilli(stamp).atZone(zone).toLocalDate();
   long inside=Long.MIN_VALUE,upcoming=Long.MAX_VALUE;
@@ -116,7 +141,7 @@ public class MainActivity extends Activity {
   }
   return inside!=Long.MIN_VALUE?inside:upcoming;
  }
- int minuteOf(String clock){String[] parts=clock.split(":");return Integer.parseInt(parts[0])*60+Integer.parseInt(parts[1]);}
+ static int minuteOf(String clock){String[] parts=clock.split(":");return Integer.parseInt(parts[0])*60+Integer.parseInt(parts[1]);}
  void cacheToday(JSONObject data)throws Exception{
   org.json.JSONArray rows=data.getJSONArray("sessions"),todayRows=new org.json.JSONArray();
   for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);todayRows.put(new JSONObject().put("id",row.getString("id")).put("seconds",row.optLong("activeSeconds")+(data.optBoolean("countIdleAsWork")?row.optLong("idleSeconds"):0)));}
@@ -139,12 +164,16 @@ public class MainActivity extends Activity {
   if(policy==null||request==null)return;
   worker.execute(()->{try{
    String token=Store.read(this,"account").optString("token");
-   CachedResponse cached=attendanceResponse;
-   JSONObject attendance=cached!=null&&cached.fresh(token,300000)&&checkedInForPeriod(cached.data,policy)
-     ?cached.data:Api.json(this,"/api/agent/attendance","GET",null);
-   if(!checkedInForPeriod(attendance,policy))attendance=Api.json(this,"/api/agent/attendance","POST",null);
+   JSONObject attendance=AttendanceProof.get(this,token,policy);
+   boolean confirmed=attendance!=null;
+   long attendanceVersion=AttendanceProof.begin(false);
+   if(attendance==null)attendance=Api.json(this,"/api/agent/attendance","GET",null);
+   if(!checkedInForPeriod(attendance,policy))throw new Exception("Check in for this duty period before starting or resuming work.");
    if(!checkedInForPeriod(attendance,policy))throw new Exception("Check-in was not recorded for this duty period. Please retry.");
-   if(cached==null||attendance!=cached.data)attendanceResponse=new CachedResponse(token,attendance);
+   if(!token.equals(Store.read(this,"account").optString("token")))throw new Exception("Account changed. Please retry.");
+   if(attendanceVersion!=AttendanceProof.current())throw new Exception("Attendance changed while verifying. Please try again.");
+   if(!confirmed)AttendanceProof.save(this,token,policy,attendance,attendanceVersion);
+   if(AttendanceProof.get(this,token,policy)==null)throw new Exception("Could not verify fresh attendance. Check your device clock and try again.");
    final JSONObject result=new JSONObject().put("attendance",attendance);
    runOnUiThread(()->{if(request!=null&&request.equals(startRequest))launchTracking(permission,code,result);});
   }catch(Exception e){runOnUiThread(()->{if(request.equals(startRequest)){reply(request,false,e.getMessage()==null?"Check-in failed. Please retry.":e.getMessage());clearStart();}});}});

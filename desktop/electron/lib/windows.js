@@ -48,6 +48,12 @@ function createMainWindow({ onCloseRequest }) {
   });
 
   load(mainWindow, null);
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && (input.key === 'F5' || ((input.control || input.meta) && input.key.toLowerCase() === 'r'))) {
+      event.preventDefault();
+      mainWindow.webContents.send('window:refresh');
+    }
+  });
   mainWindow.once('ready-to-show', () => mainWindow.show());
 
   mainWindow.on('close', (event) => {

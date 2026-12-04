@@ -46,11 +46,24 @@ function dutyDayFor(value, work) {
 
 function checkInState(punches = [], work, now = new Date()) {
   const segments = dutySegments(work);
-  const selected = scheduledPeriod(now, segments, true);
+  let selected = scheduledPeriod(now, segments, true);
   const rows = punches.filter(punch => dhakaDay(punch.checkedInAt) === dhakaDay(now));
-  const covered = Boolean(selected && punches.some(punch => scheduledPeriod(punch.checkedInAt, segments, true)?.start === selected.start));
+  const hasPunch = period => Boolean(period && punches.some(punch => scheduledPeriod(punch.checkedInAt, segments, true)?.start === period.start));
+  // Once checked in, keep today's completed shift covered through a break or
+  // overtime. The next actual shift start (or day) requires its own check-in.
+  // An early punch for the upcoming shift still takes priority.
+  if (selected?.start > new Date(now).getTime() && !hasPunch(selected)) {
+    const dayStart = Date.parse(`${dhakaDay(now)}T00:00:00+06:00`);
+    const previous = segments.flatMap((segment, index) => {
+      const today = { index, expected: segment.start, start: dayStart + minuteOf(segment.start) * 60000 };
+      return minuteOf(segment.end) < minuteOf(segment.start) ? [today, { ...today, start: today.start - 86400000 }] : [today];
+    })
+      .filter(period => period.start <= new Date(now).getTime()).sort((a, b) => b.start - a.start)[0];
+    if (hasPunch(previous)) selected = previous;
+  }
+  const covered = hasPunch(selected);
   const delta = selected ? Math.round((new Date(now).getTime() - selected.start) / 60000) : null;
-  return { segments, period: selected?.index ?? -1, expected: selected?.expected ?? null, delta, covered, rows };
+  return { segments, period: selected?.index ?? -1, periodStart: selected?.start ?? null, expected: selected?.expected ?? null, delta, covered, rows };
 }
 
 function punctuality(punch, work) {

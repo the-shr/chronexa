@@ -14,6 +14,7 @@
  * security review from Google.
  */
 
+import { Readable } from 'node:stream';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
 const FILES_URL = 'https://www.googleapis.com/drive/v3/files';
@@ -33,8 +34,14 @@ export function folderId() {
 // Access tokens last an hour. Cached so a burst of uploads costs one refresh,
 // with a minute of slack so a token cannot expire mid-request.
 let cached = { token: null, expiresAt: 0 };
+let tokenRequest = null;
 
-export async function accessToken() {
+export function accessToken() {
+  if (cached.token && Date.now() < cached.expiresAt - 60_000) return Promise.resolve(cached.token);
+  if (!tokenRequest) tokenRequest = loadToken().finally(() => { tokenRequest = null; });
+  return tokenRequest;
+}
+async function loadToken() {
   if (!configured) throw new Error('Google Drive is not configured. See .env.example.');
   if (cached.token && Date.now() < cached.expiresAt - 60_000) return cached.token;
 
@@ -84,21 +91,24 @@ export async function uploadFile(name, bytes, { mimeType = 'video/webm', parent 
 
   const metadata = { name, ...(parent ? { parents: [parent] } : {}) };
 
-  const body = Buffer.concat([
+  const parts = [
     Buffer.from(
       `--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\ncontent-type: ${mimeType}\r\n\r\n`,
     ),
     bytes,
     Buffer.from(`\r\n--${boundary}--`),
-  ]);
+  ];
 
   const res = await fetch(`${UPLOAD_URL}?uploadType=multipart&fields=id,name,size`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${token}`,
       'content-type': `multipart/related; boundary=${boundary}`,
+      'content-length': String(parts.reduce((sum, part) => sum + part.length, 0)),
     },
-    body,
+    body: Readable.from(parts),
+    duplex: 'half',
+    signal: AbortSignal.timeout(45000),
   });
 
   const json = await res.json().catch(() => ({}));
@@ -117,6 +127,17 @@ export async function getFile(id) {
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Drive download failed (${res.status})`);
   return Buffer.from(await res.arrayBuffer());
+}
+
+export async function getFileStream(id, range = null) {
+  const token = await accessToken();
+  const response = await fetch(`${FILES_URL}/${encodeURIComponent(id)}?alt=media`, {
+    headers: { authorization: `Bearer ${token}`, ...(range && /^bytes=\d*-\d*$/.test(range) ? { range } : {}) },
+    signal: AbortSignal.timeout(45000),
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Drive download failed (${response.status})`);
+  return response;
 }
 
 /** A short-lived link an admin can open. Drive itself enforces access. */
@@ -149,7 +170,20 @@ export async function deleteFile(id) {
  * Finds or creates a subfolder. Recordings are filed per employee so an admin
  * opening Drive directly sees something navigable rather than one flat heap.
  */
-export async function ensureFolder(name, parent = folderId()) {
+const folders = new Map();
+const folderRequests = new Map();
+export function ensureFolder(name, parent = folderId()) {
+  const key = JSON.stringify([parent, name]);
+  const saved = folders.get(key);
+  if (saved && saved.until > Date.now()) return Promise.resolve(saved.id);
+  if (folderRequests.has(key)) return folderRequests.get(key);
+  const request = findFolder(name, parent).then(id => {
+    if (folders.size >= 128) folders.delete(folders.keys().next().value);
+    folders.set(key, { id, until: Date.now() + 300000 }); return id;
+  }).finally(() => folderRequests.delete(key));
+  folderRequests.set(key, request); return request;
+}
+async function findFolder(name, parent) {
   const token = await accessToken();
   const query = [
     `name = '${String(name).replace(/'/g, "\\'")}'`,

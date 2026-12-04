@@ -7,7 +7,7 @@ const settings = require('./settings');
 const updater = require('./updater');
 
 const events = new EventEmitter();
-const INTERVAL = 5 * 60 * 1000;
+const INTERVAL = 60 * 60 * 1000;
 let store;
 let manifest = null;
 let checked = false;

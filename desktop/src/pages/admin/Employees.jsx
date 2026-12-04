@@ -103,8 +103,8 @@ function EmployeeCard({ person, open, periodLabel }) {
 }
 
 function Screenshot({ row }) {
-  const url = useImage(row.id);
   const [open, setOpen] = useState(false);
+  const url = useImage(row.id, !open);
   useEffect(() => {
     if (!open) return undefined;
     const close = (event) => event.key === 'Escape' && setOpen(false);

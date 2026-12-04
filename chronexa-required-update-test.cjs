@@ -34,7 +34,7 @@ async function main() {
   assert.throws(policy.assertAllowed, /Update Chronexa/);
   const trackerModule = { exports: {} };
   const trackerMocks = { electron: { powerMonitor: { getSystemIdleTime: () => 0 } }, './settings': {}, './update-policy': policy, './workday': {}, './screenshots': {}, './db': {}, './log': {} };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'desktop/electron/lib/tracker.js'), 'utf8'), { module: trackerModule, require: (id) => trackerMocks[id] || require(id), setInterval: () => 1, clearInterval() {}, Date });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'desktop/electron/lib/tracker.js'), 'utf8'), { module: trackerModule, require: (id) => trackerMocks[id] || require(id.startsWith('.') ? path.resolve(__dirname, 'desktop/electron/lib', id) : id), setInterval: () => 1, clearInterval() {}, Date });
   assert.throws(() => trackerModule.exports.start(), /Update Chronexa/);
   assert.throws(() => trackerModule.exports.resume(), /Update Chronexa/);
   assert.throws(() => trackerModule.exports.beginSession(), /Update Chronexa/);

@@ -68,7 +68,7 @@ function start(dependencies){
   const saved=store.read();owner=saved.owner;metrics=saved.metrics||{};policyFingerprint=saved.policyFingerprint||null;resetForAccount();
   runtime.auth.on('changed',()=>{resetForAccount();report().catch(()=>{});});
   runtime.tracker.on('screenshot',rows=>record('screenshots',rows.length>0,'No capture sources'));
-  clearInterval(timer);timer=setInterval(()=>report().catch(()=>{}),60000);report().catch(()=>{});
+  clearInterval(timer);timer=setInterval(()=>report().catch(()=>{}),5*60000);report().catch(()=>{});
 }
 function stop(){clearInterval(timer);timer=null;try{store?.flush();}catch{}}
 module.exports={start,stop,record,observeLog,report,snapshot,code};
