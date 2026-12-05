@@ -25,6 +25,7 @@ class Sync extends EventEmitter {
     this.failures = 0;
     this.nextAttemptAt = 0;
     this.lastOwner = null;
+    this.directUnsupportedUntil = 0;
     this.lastResult = { at: null, ok: null, pending: 0, error: null };
   }
 
@@ -215,6 +216,8 @@ class Sync extends EventEmitter {
       return;
     }
 
+    if (await this.pushScreenshotDirect(id, row, token)) return;
+
     const form = new FormData();
     form.set('meta', JSON.stringify({ ...row, filePath: undefined, thumbPath: undefined }));
     if (row.thumbPath && fs.existsSync(row.thumbPath)) form.set('thumbnail', new Blob([await fs.promises.readFile(row.thumbPath)], { type: 'image/jpeg' }), 'thumbnail.jpg');
@@ -235,6 +238,50 @@ class Sync extends EventEmitter {
     const data = await res.json().catch(() => ({}));
     db.markScreenshotUploaded(id, data.url || null);
     log.info('sync: screenshot uploaded');
+  }
+
+  /**
+   * Presigned upload straight to object storage: grant -> PUT -> finalize. The
+   * local file is only marked uploaded after the server acknowledges finalize.
+   * Returns false when the server cannot do this (older server, local storage
+   * driver, rejected shape) so the caller uses the multipart endpoint instead.
+   */
+  async pushScreenshotDirect(id, row, token) {
+    if (Date.now() < this.directUnsupportedUntil) return false;
+    const unsupported = (res) => [404, 410, 501].includes(res.status);
+    const thumb = row.thumbPath && fs.existsSync(row.thumbPath) ? await fs.promises.readFile(row.thumbPath) : null;
+    const bytes = await fs.promises.readFile(row.filePath);
+    const meta = { ...row, filePath: undefined, thumbPath: undefined, bytes: bytes.length, thumbnailBytes: thumb ? thumb.length : 0, contentType: 'image/jpeg' };
+    const call = async (endpoint) => {
+      const res = await fetch(`${this.base()}/api/agent/screenshots/${endpoint}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', ...auth.authHeaders() },
+        body: JSON.stringify(meta), signal: AbortSignal.timeout(15000),
+      });
+      if (unsupported(res)) { this.directUnsupportedUntil = Date.now() + 3600000; return null; }
+      if (endpoint === 'grant' && [413, 415].includes(res.status)) return null;
+      if (endpoint === 'finalize' && res.status === 422) return null;
+      this.guard(res, `screenshot ${endpoint}`);
+      this.assertOwner(token);
+      return res.json().catch(() => ({}));
+    };
+    const put = async (target, body) => {
+      const res = await fetch(target.url, { method: 'PUT', headers: target.headers, body, signal: AbortSignal.timeout(60000) });
+      if (!res.ok) throw new Error(`screenshot direct upload ${res.status}`);
+      this.assertOwner(token);
+    };
+
+    const grant = await call('grant');
+    if (!grant) return false;
+    if (grant.alreadyStored) { db.markScreenshotUploaded(id, grant.url || null); return true; }
+    if (!grant.direct || !grant.upload?.url) return false;
+    await put(grant.upload, bytes);
+    if (thumb && grant.thumbnail?.url) await put(grant.thumbnail, thumb);
+    else meta.thumbnailBytes = 0;
+    const done = await call('finalize');
+    if (!done) return false;
+    db.markScreenshotUploaded(id, done.url || null);
+    log.info('sync: screenshot uploaded directly');
+    return true;
   }
 
   async pushRecording(id) {

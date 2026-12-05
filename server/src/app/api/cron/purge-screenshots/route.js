@@ -1,4 +1,4 @@
-import { purgeOldScreenshots, purgeOldRecordings, retentionDays, recordingRetentionDays } from '@/lib/retention.js';
+import { purgeStalePendingUploads, purgeOldScreenshots, purgeOldRecordings, retentionDays, recordingRetentionDays } from '@/lib/retention.js';
 
 export const dynamic = 'force-dynamic';
 // A big backlog on the first run needs room; a warm daily run finishes fast.
@@ -22,10 +22,14 @@ export async function GET(request) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  // Abandoned direct-upload objects are cleaned whatever the retention settings.
+  const staged = await purgeStalePendingUploads({ log: (m) => console.log(m) }).catch((err) => ({ error: err.message }));
+
   if (!retentionDays() && !recordingRetentionDays()) {
     return Response.json({
       ok: true,
       skipped: true,
+      staged,
       reason: 'Neither SCREENSHOT_RETENTION_DAYS nor RECORDING_RETENTION_DAYS is set',
     });
   }
@@ -35,5 +39,5 @@ export async function GET(request) {
   const recordings = await purgeOldRecordings({ log });
   const screenshots = await purgeOldScreenshots({ log });
 
-  return Response.json({ ok: true, screenshots, recordings });
+  return Response.json({ ok: true, screenshots, recordings, staged });
 }
