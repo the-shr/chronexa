@@ -172,7 +172,23 @@ async function desktopTests() {
   t = makeSync({ responses: url => url.endsWith('/grant') ? { status: 200, body: { direct: true, upload: { url: 'https://r2.invalid/a', headers: {} } } } : url.endsWith('/finalize') ? { status: 409 } : { status: 200 } });
   await assert.rejects(t.sync.pushScreenshot('shot-1'), /409/); assert.equal(t.uploaded.length, 0);
 
-  // PUT failure -> not marked
+  // Storage rejects or is unreachable (firewall, signature) -> same item goes
+  // through the server, nothing is marked before that ack, and the direct path
+  // pauses instead of failing every screenshot.
+  for (const failure of [{ status: 403 }, { status: 503 }, 'network']) {
+    t = makeSync({ responses: url => {
+      if (url.endsWith('/grant')) return { status: 200, body: { direct: true, upload: { url: 'https://r2.invalid/a', headers: {} } } };
+      if (url.startsWith('https://r2.invalid')) { if (failure === 'network') throw new TypeError('fetch failed'); return failure; }
+      if (url.endsWith('/api/agent/screenshots')) return { status: 200, body: { url: '/api/image/old' } };
+      throw new Error(`unexpected ${url}`);
+    } });
+    await t.sync.pushScreenshot('shot-1');
+    assert.deepEqual(t.uploaded, [['shot-1', '/api/image/old']], 'Storage failure falls back to the multipart endpoint');
+    assert.ok(!t.fetches.some(f => f.url.endsWith('/finalize')), 'No finalize without stored bytes');
+    await t.sync.pushScreenshot('shot-1');
+    assert.equal(t.fetches.filter(f => f.url.endsWith('/grant')).length, 1, 'Direct path paused after a storage failure');
+  }
+  // Both paths failing -> nothing marked, the outbox retries
   t = makeSync({ responses: url => url.endsWith('/grant') ? { status: 200, body: { direct: true, upload: { url: 'https://r2.invalid/a', headers: {} } } } : { status: 503 } });
   await assert.rejects(t.sync.pushScreenshot('shot-1'), /503/); assert.equal(t.uploaded.length, 0);
 

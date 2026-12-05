@@ -264,18 +264,28 @@ class Sync extends EventEmitter {
       this.assertOwner(token);
       return res.json().catch(() => ({}));
     };
+    // Storage is a different host from the server: a firewall, proxy or a
+    // storage-side signature rejection must not strand screenshots that the
+    // multipart endpoint could still deliver. Any PUT failure falls back for
+    // this item and pauses the direct path for an hour; the abandoned staged
+    // object is removed by the stale-staging sweep.
     const put = async (target, body) => {
-      const res = await fetch(target.url, { method: 'PUT', headers: target.headers, body, signal: AbortSignal.timeout(60000) });
-      if (!res.ok) throw new Error(`screenshot direct upload ${res.status}`);
+      let res;
+      try { res = await fetch(target.url, { method: 'PUT', headers: target.headers, body, signal: AbortSignal.timeout(60000) }); }
+      catch (error) { log.warn('sync: direct screenshot upload unreachable, using server upload:', error.message); res = null; }
+      if (res && !res.ok) log.warn('sync: direct screenshot upload rejected, using server upload:', res.status);
       this.assertOwner(token);
+      if (res?.ok) return true;
+      this.directUnsupportedUntil = Date.now() + 3600000;
+      return false;
     };
 
     const grant = await call('grant');
     if (!grant) return false;
     if (grant.alreadyStored) { db.markScreenshotUploaded(id, grant.url || null); return true; }
     if (!grant.direct || !grant.upload?.url) return false;
-    await put(grant.upload, bytes);
-    if (thumb && grant.thumbnail?.url) await put(grant.thumbnail, thumb);
+    if (!(await put(grant.upload, bytes))) return false;
+    if (thumb && grant.thumbnail?.url) { if (!(await put(grant.thumbnail, thumb))) return false; }
     else meta.thumbnailBytes = 0;
     const done = await call('finalize');
     if (!done) return false;
