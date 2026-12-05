@@ -36,6 +36,15 @@ try {
   assert.deepEqual(new RowJournal(journalFile, { rows: [] }).read().rows.map(row => [row.id, row.v]).sort(), [['a', 3], ['b', 2]], 'The next launch reads the repaired snapshot');
   assert.equal(takeRecoveries()[0].file, 'rows.json');
 
+  // Linux/macOS stamp a copied file "now"; the backup of the old data must still
+  // never look newer than the write that replaced it.
+  const ordered = path.join(root, 'ordered.json');
+  const orderedStore = new JsonStore(ordered, {});
+  orderedStore.write({ n: 1 }); orderedStore.flush();
+  orderedStore.write({ n: 2 }); orderedStore.flush();
+  assert.ok(fs.statSync(`${ordered}.bak`).mtimeMs <= fs.statSync(ordered).mtimeMs, 'A backup never looks newer than the data written after it');
+  assert.deepEqual(new JsonStore(ordered, {}).read(), { n: 2 }, 'The next launch reads the latest write, not the backup');
+
   const locked = path.join(root, 'locked.json');
   fs.mkdirSync(locked);
   assert.throws(() => new JsonStore(locked, {}).read(), /Could not read local data/, 'An unreadable file is not treated as corrupt and replaced');

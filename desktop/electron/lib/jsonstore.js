@@ -65,7 +65,14 @@ class JsonStore {
     const tmp = `${this.filePath}.tmp`;
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify(this._data, null, 2), 'utf8');
-    if (fs.existsSync(this.filePath)) fs.copyFileSync(this.filePath, `${this.filePath}.bak`);
+    if (fs.existsSync(this.filePath)) {
+      // read() trusts the newest copy. Windows' CopyFile keeps the source's
+      // modified time, but Linux/macOS stamp the copy "now", which would make
+      // this backup of the OLD data look newer than the write that follows it.
+      const previous = fs.statSync(this.filePath);
+      fs.copyFileSync(this.filePath, `${this.filePath}.bak`);
+      fs.utimesSync(`${this.filePath}.bak`, previous.atime, previous.mtime);
+    }
     fs.renameSync(tmp, this.filePath);
   }
 
