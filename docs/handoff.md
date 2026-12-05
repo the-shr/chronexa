@@ -1,21 +1,15 @@
 # Chronexa handoff
 
-Updated 2026-12-05. Live: server and desktop 1.2.24 (`https://chronexa-psi.vercel.app`, release `v1.2.24`). Longer-term optimization backlog: [optimization-plan.md](optimization-plan.md).
+Updated 2026-12-06. Live: server, desktop and Android **1.2.25** (`https://chronexa-psi.vercel.app`, release `v1.2.25`, tag at `e490ac2`); MacroBex OS `0aee239` (task delta + `Task(assigneeId, deletedAt, status)` index). Everything is on `main`; no open branches. What 1.2.25 contains and how it was validated: "Implementation status" in [optimization-plan.md](optimization-plan.md).
 
 ## State of the code
 
-Committed on local branch `fix/stuck-startup-recovery` (from `main` at `5d528dc`). Not pushed, not released. The owner plans more optimization work first, then one combined release: merge this branch into `main` before tagging.
-
-| File | Change |
-|---|---|
-| `desktop/electron/lib/jsonstore.js` | Unparseable local data is set aside, not fatal (see incident) |
-| `desktop/electron/lib/row-journal.js` | A damaged journal line is skipped; the other records are kept |
-| `desktop/electron/main.js` | Each startup step is isolated; the update check always runs |
-| `desktop/electron/lib/update-policy.js` | A throw during a check ends in "Could not check" + Retry, never endless "Checking" |
-| `chronexa-power-recovery-test.cjs` | Covers set-aside files, journal repair, and refusal on unreadable files |
-| `chronexa-optimization-test.cjs` | Date-dependency fix (see below) |
-
-`updater-test-data/` is an untracked test output folder; do not commit it.
+- The stuck-startup recovery below shipped in 1.2.25. `DESKTOP_UPDATE_REQUIRED=true`, so working desktops auto-install 1.2.25; stuck ones need the manual install (see "Still to do for her").
+- `JsonStore.read()` now treats `.bak` as a last resort only; main and `.tmp` compete by modified time. Linux CI showed the backup (stamped "now" by the copy, or rounding within a millisecond) could look newer than the write that replaced it. Windows was not affected in practice.
+- `updater-test-data/` (written by `chronexa-updater-test.cjs`) is in `.gitignore`.
+- Old smoke scripts are stale and fail the same way on 1.2.24: `desktop/scripts/smoke-test.js` (idle auto-stop/auto-resume expectations predate the explicit-resume design; it also needs the update lock stubbed) and parts of `server/scripts/admin-api-smoke.js`/`api-smoke.js` (login `role`, `devices`, employee POST, OS-linked tasks).
+- Optional R2 hardening: a bucket lifecycle rule expiring `<R2_PREFIX>/pending/` after 1 day, as a second net behind the purge cron for abandoned direct uploads.
+- The OS schema has pre-existing drift unrelated to this work (`Priority` enum and more, shown by `prisma migrate diff`); its migration history applies cleanly.
 
 ## Incident: desktop stuck on "Checking for updates…"
 
@@ -50,14 +44,15 @@ Committed on local branch `fix/stuck-startup-recovery` (from `main` at `5d528dc`
 
 All 20 root suites pass (`chronexa-*-test.cjs` plus `chronexa-pm-access-test.mjs`). The Electron reproduction above was run against both 1.2.24 and this branch. A packaged installer has not been built or tested.
 
-## Releasing 1.2.25 (needs owner approval)
+## Release record: 1.2.25 (2026-12-06)
 
-1. Merge `fix/stuck-startup-recovery` (and the optimization work) into `main`; re-run all root suites.
-2. Bump `desktop/package.json` and `desktop/package-lock.json` to 1.2.25. Edit `desktop/update-notes.txt`, e.g. "Chronexa no longer stops at 'Checking for updates' when local data was damaged by a power cut; damaged files are kept aside and tracking continues."
-3. Push, then push tag `v1.2.25`. The workflow builds the installer, `update.json` and `SHA256SUMS.txt`, then publishes. No Vercel variable edits are needed.
-4. Check that `GET /api/agent/version?platform=win32&current=1.2.24` returns `latestVersion` 1.2.25 with a SHA-256.
-5. `DESKTOP_UPDATE_REQUIRED=true`, so every desktop is locked until it installs 1.2.25. Working PCs auto-install (Auto update on). Stuck PCs like Jannatul's need the manual install.
-6. Android is unaffected; no Android release is needed.
+Order used, and the order to repeat for a release that spans both repos:
+
+1. **MacroBex OS first:** push `main`; Vercel runs `prisma migrate deploy`. Verified read-only in production with `tmp/chronexa-1.2.25-os-check.cjs`: legacy feed unchanged, `protocol: 1`, fingerprint works on the Neon adapter, an unchanged sync answers in 113 bytes instead of 4,308.
+2. **Chronexa server:** push `main`; `/api/agent/version` reports `serverVersion` 1.2.25, and the `DailyTotal` migration is applied (`tmp/chronexa-1.2.25-db-check.cjs`).
+3. **Tag `v1.2.25`:** CI runs the PM-access and power-recovery suites on Linux, the Android build/lint/emulator tests, then the Windows installer into a draft. Two runs failed on the Linux-only JsonStore backup ordering; the tag was moved (no release existed yet) until run `47546082761` passed.
+4. **Android:** `tmp/sign-chronexa-1.2.25.cjs` signs the CI APK with the existing key (signer matches 1.2.24); `tmp/chronexa-release-1.2.25.cjs draft|publish <runId>` uploads it, verifies both manifests against the downloaded binaries, and publishes only when the server is already on the release version.
+5. **Check:** `/api/agent/version?platform=win32` and `/api/agent/android-version` both return 1.2.25 with SHA-256 and `required: true`.
 
 ## Diagnosing a stuck desktop next time
 
