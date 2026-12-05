@@ -24,9 +24,14 @@ class JsonStore {
 
   read() {
     if (this._data !== null) return this._data;
-    const candidates = [this.filePath, `${this.filePath}.tmp`, `${this.filePath}.bak`]
+    // The main file and a complete interrupted write (.tmp) compete by age. The
+    // backup is always the version BEFORE the main file, so it is only a last
+    // resort: comparing its modified time is unreliable (copies are stamped
+    // "now" on Linux/macOS, and timestamps can tie or round within a millisecond).
+    const candidates = [this.filePath, `${this.filePath}.tmp`]
       .filter(candidate => fs.existsSync(candidate))
-      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)
+      .concat(fs.existsSync(`${this.filePath}.bak`) ? [`${this.filePath}.bak`] : []);
     for (const candidate of candidates) {
       let raw;
       // An unreadable file (locked by antivirus, permissions) is not proof of
@@ -65,14 +70,7 @@ class JsonStore {
     const tmp = `${this.filePath}.tmp`;
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify(this._data, null, 2), 'utf8');
-    if (fs.existsSync(this.filePath)) {
-      // read() trusts the newest copy. Windows' CopyFile keeps the source's
-      // modified time, but Linux/macOS stamp the copy "now", which would make
-      // this backup of the OLD data look newer than the write that follows it.
-      const previous = fs.statSync(this.filePath);
-      fs.copyFileSync(this.filePath, `${this.filePath}.bak`);
-      fs.utimesSync(`${this.filePath}.bak`, previous.atime, previous.mtime);
-    }
+    if (fs.existsSync(this.filePath)) fs.copyFileSync(this.filePath, `${this.filePath}.bak`);
     fs.renameSync(tmp, this.filePath);
   }
 
