@@ -8,6 +8,7 @@ import { effectivePolicy } from './policy.js';
 import { removeScreenshot } from './storage.js';
 import { deleteFile as deleteDriveFile } from './drive.js';
 import { dutyDayFor } from './duty-day.js';
+import { createHash } from 'node:crypto';
 
 const DAY = 86400000;
 
@@ -150,18 +151,56 @@ export async function teamOverview({ days = 7, now = new Date() } = {}) {
   };
 }
 
-/** One employee, in depth: recent sessions, their tasks and their screenshots. */
-export async function employeeDetail(userId, { month = new Date(Date.now() + 21600000).toISOString().slice(0, 7), policy: suppliedPolicy } = {}) {
+const DAY_PATTERN = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const SESSION_FIELDS = {
+  id: true,
+  startedAt: true,
+  endedAt: true,
+  activeSeconds: true,
+  idleSeconds: true,
+  stopReason: true,
+  taskNote: true,
+  externalTaskId: true,
+  screenshotCount: true,
+  task: { select: { id: true, title: true } },
+};
+
+// OS owns canonical tasks. Historical titles are looked up only when a visible
+// session has an OS task id and no local title, never for every month refresh.
+async function hubTitlesFor(user, sessions) {
+  if (!sessions.some((s) => s.externalTaskId && !s.task?.title)) return new Map();
+  const { fetchTasks } = await import('./bmos.js');
+  const hubTasks = await fetchTasks(user.email, { status: 'all', titlesOnly: true });
+  return new Map((hubTasks || []).map((task) => [String(task.id), task.title]));
+}
+
+function sessionRow(s, policy, titles) {
+  return {
+    id: s.id,
+    dutyDate: dutyDayFor(s.startedAt, policy.work),
+    startedAt: s.startedAt.toISOString(),
+    endedAt: s.endedAt?.toISOString() || null,
+    activeSeconds: s.activeSeconds,
+    idleSeconds: s.idleSeconds,
+    stopReason: s.stopReason,
+    note: s.taskNote,
+    taskId: s.task?.id || (s.externalTaskId ? `bmos:${s.externalTaskId}` : null),
+    screenshotCount: s.screenshotCount,
+    taskTitle: s.task?.title || (s.externalTaskId ? titles.get(s.externalTaskId) : null) || null,
+  };
+}
+
+/**
+ * One employee, in depth. By default (legacy clients) every session of the
+ * month is returned. `summary` returns daily totals only and `day` returns one
+ * duty day's sessions, paginated, so the month view never carries all sessions.
+ */
+export async function employeeDetail(userId, { month = new Date(Date.now() + 21600000).toISOString().slice(0, 7), policy: suppliedPolicy, summary = false, day = null, cursor = 0, limit = 100, known = null } = {}) {
   const user = await prisma.user.findUnique({
     where: { id: String(userId || '') },
     select: { id: true, name: true, email: true, role: true, active: true, avatarPath: true, createdAt: true },
   });
   if (!user) return { error: 'That employee no longer exists' };
-  // OS owns canonical tasks. Keep their titles visible in historical Chronexa
-  // sessions even if a task was temporarily unassigned and later restored.
-  const { fetchTasks } = await import('./bmos.js');
-  const hubTasks = await fetchTasks(user.email, { status: 'all', titlesOnly: true });
-  const hubTaskTitles = new Map((hubTasks || []).map((task) => [String(task.id), task.title]));
 
   const currentMonth = new Date(Date.now() + 21600000).toISOString().slice(0, 7);
   const earliestMonth = new Date(Date.now() + 21600000 - 365 * DAY).toISOString().slice(0, 7);
@@ -169,37 +208,58 @@ export async function employeeDetail(userId, { month = new Date(Date.now() + 216
   const since = new Date(`${selectedMonth}-01T00:00:00+06:00`);
   const next = new Date(since.getTime() + 21600000); next.setUTCMonth(next.getUTCMonth() + 1);
   const until = new Date(next.getTime() - 21600000);
-
-  const sessions = await prisma.workSession.findMany({
-      where: { userId: user.id, startedAt: { gte: since, lt: new Date(until.getTime() + DAY) } },
-      orderBy: { startedAt: 'desc' },
-      select: {
-        id: true,
-        startedAt: true,
-        endedAt: true,
-        activeSeconds: true,
-        idleSeconds: true,
-        stopReason: true,
-        taskNote: true,
-        externalTaskId: true,
-        screenshotCount: true,
-        task: { select: { id: true, title: true } },
-      },
-    });
-
   const policy = suppliedPolicy || await effectivePolicy(user.id);
-  const monthSessions = sessions.filter(session => dutyDayFor(session.startedAt, policy.work).startsWith(selectedMonth));
   const countIdle = policy.idle.countIdleAsWork;
+  const window = { userId: user.id, startedAt: { gte: since, lt: new Date(until.getTime() + DAY) } };
+
+  if (day !== null && day !== undefined) {
+    const earliestDay = new Date(Date.now() + 21600000 - 365 * DAY).toISOString().slice(0, 10);
+    const today = new Date(Date.now() + 21600000).toISOString().slice(0, 10);
+    if (!DAY_PATTERN.test(String(day)) || day < earliestDay || day > today) return { error: 'Choose a valid day' };
+    const start = Date.parse(`${day}T00:00:00+06:00`);
+    // A duty day starts on its own date and may run into the early hours of the next one.
+    const rows = await prisma.workSession.findMany({
+      where: { userId: user.id, startedAt: { gte: new Date(start), lt: new Date(start + 2 * DAY) } },
+      orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+      select: SESSION_FIELDS,
+    });
+    const inDay = rows.filter((row) => dutyDayFor(row.startedAt, policy.work) === day);
+    const offset = Math.max(0, Math.floor(Number(cursor)) || 0);
+    const size = Math.min(200, Math.max(1, Math.floor(Number(limit)) || 100));
+    const page = inDay.slice(offset, offset + size);
+    const titles = await hubTitlesFor(user, page);
+    return {
+      day,
+      countIdleAsWork: countIdle,
+      total: inDay.length,
+      nextCursor: offset + size < inDay.length ? offset + size : null,
+      sessions: page.map((s) => sessionRow(s, policy, titles)),
+    };
+  }
+
+  let sessions;
+  let revision = null;
+  if (summary) {
+    const stats = await prisma.workSession.aggregate({ where: window, _count: { _all: true }, _max: { updatedAt: true }, _sum: { activeSeconds: true, idleSeconds: true } });
+    revision = createHash('sha256').update([selectedMonth, stats._count?._all || 0, stats._max?.updatedAt ? new Date(stats._max.updatedAt).toISOString() : '', stats._sum?.activeSeconds || 0, stats._sum?.idleSeconds || 0, policy.version || '', countIdle ? 1 : 0].join('|')).digest('hex');
+    if (known && known === revision) return { notModified: true, month: selectedMonth, revision };
+    sessions = await prisma.workSession.findMany({ where: window, orderBy: { startedAt: 'desc' }, select: { id: true, startedAt: true, activeSeconds: true, idleSeconds: true } });
+  } else {
+    sessions = await prisma.workSession.findMany({ where: window, orderBy: { startedAt: 'desc' }, select: SESSION_FIELDS });
+  }
+
+  const monthSessions = sessions.filter(session => dutyDayFor(session.startedAt, policy.work).startsWith(selectedMonth));
   const groups = new Map();
   for (const session of monthSessions) {
     const date = dutyDayFor(session.startedAt, policy.work);
-    if (!groups.has(date)) groups.set(date, { date, activeSeconds: 0, idleSeconds: 0, workSeconds: 0, sessionIds: [] });
+    if (!groups.has(date)) groups.set(date, summary ? { date, activeSeconds: 0, idleSeconds: 0, workSeconds: 0, sessionCount: 0 } : { date, activeSeconds: 0, idleSeconds: 0, workSeconds: 0, sessionIds: [] });
     const group = groups.get(date);
     group.activeSeconds += session.activeSeconds;
     group.idleSeconds += session.idleSeconds;
     group.workSeconds += session.activeSeconds + (countIdle ? session.idleSeconds : 0);
-    group.sessionIds.push(session.id);
+    if (summary) group.sessionCount += 1; else group.sessionIds.push(session.id);
   }
+  const titles = summary ? new Map() : await hubTitlesFor(user, monthSessions);
   return {
     timeZone: 'Asia/Dhaka',
     month: selectedMonth,
@@ -217,19 +277,7 @@ export async function employeeDetail(userId, { month = new Date(Date.now() + 216
       hasAvatar: Boolean(user.avatarPath),
       joinedAt: user.createdAt.toISOString(),
     },
-    sessions: monthSessions.map((s) => ({
-      id: s.id,
-      dutyDate: dutyDayFor(s.startedAt, policy.work),
-      startedAt: s.startedAt.toISOString(),
-      endedAt: s.endedAt?.toISOString() || null,
-      activeSeconds: s.activeSeconds,
-      idleSeconds: s.idleSeconds,
-      stopReason: s.stopReason,
-      note: s.taskNote,
-      taskId: s.task?.id || (s.externalTaskId ? `bmos:${s.externalTaskId}` : null),
-      screenshotCount: s.screenshotCount,
-      taskTitle: s.task?.title || (s.externalTaskId ? hubTaskTitles.get(s.externalTaskId) : null) || null,
-    })),
+    ...(summary ? { revision, sessionsPaged: true, sessions: [] } : { sessions: monthSessions.map((s) => sessionRow(s, policy, titles)) }),
     tasks: [],
     screenshots: [],
     devices: [],

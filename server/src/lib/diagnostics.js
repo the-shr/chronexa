@@ -1,5 +1,5 @@
 const COMPONENTS=['app','policy','screenshots','recording','sync','screenshotUpload','recordingUpload','report'];
-const CODES=['SIGNED_OUT','UPDATE_REQUIRED','SERVER_NOT_CONFIGURED','FILE_TOO_LARGE','RATE_LIMITED','RETRY_LIMIT','DISK_FULL','PERMISSION_DENIED','ENCODER_FAILED','CAPTURE_UNAVAILABLE','FILE_MISSING','NETWORK_FAILED','SERVER_REJECTED','RENDERER_CRASHED','FAILED'];
+const CODES=['SIGNED_OUT','UPDATE_REQUIRED','SERVER_NOT_CONFIGURED','FILE_TOO_LARGE','RATE_LIMITED','RETRY_LIMIT','DISK_FULL','PERMISSION_DENIED','ENCODER_FAILED','CAPTURE_UNAVAILABLE','FILE_MISSING','NETWORK_FAILED','SERVER_REJECTED','RENDERER_CRASHED','LOCAL_DATA_RECOVERED','FAILED'];
 const iso=value=>typeof value==='string' && value.length<40 && !Number.isNaN(Date.parse(value)) ? new Date(value).toISOString():null;
 const integer=(value,max=100000)=>Number.isInteger(value)&&value>=0?Math.min(max,value):0;
 export function sanitizeDiagnostics(body){

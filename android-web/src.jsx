@@ -64,7 +64,7 @@ function App(){
   return()=>clearInterval(interval);
  },[account?.signedIn,auto]);
  useEffect(()=>{if(!account?.signedIn)return;const resume=()=>{native('consumeResume').then(data=>{if(data.requested)act(async()=>{const result=await native('start',data.task||{});if(result.attendance)setAttendance(result.attendance);await refresh();});}).catch(e=>setError(e.message));};resume();window.addEventListener('chronexa-resume',resume);return()=>window.removeEventListener('chronexa-resume',resume);},[account?.signedIn]);
- useEffect(()=>{if(!account?.signedIn||tab!=='activity')return;let current=true;request(`/api/agent/activity?month=${selectedDay.slice(0,7)}`).then(data=>{if(current)setActivity(data);}).catch(e=>{if(current)setError(e.message);});return()=>{current=false;};},[account?.signedIn,tab,selectedDay.slice(0,7)]);
+ useEffect(()=>{if(!account?.signedIn||tab!=='activity')return;let current=true;request(`/api/agent/activity?lean=1&summary=1&month=${selectedDay.slice(0,7)}`).then(data=>{if(current)setActivity(data);}).catch(e=>{if(current)setError(e.message);});return()=>{current=false;};},[account?.signedIn,tab,selectedDay.slice(0,7)]);
  async function checkUpdate(){try{const data=await request('/api/agent/android-version');setUpdate(data);}catch(e){setError(e.message);}}
  const outdated=Boolean(update?.latestVersion&&account?.version&&compare(account.version,update.latestVersion)<0);
  if(!account)return <main className="mobile-login"><h1>Chronexa</h1><p>{error||'Opening your workspace…'}</p></main>;
