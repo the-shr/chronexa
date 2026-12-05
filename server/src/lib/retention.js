@@ -8,7 +8,7 @@
  * bundled script by hand).
  */
 import { prisma } from './db.js';
-import { removeScreenshot } from './storage.js';
+import { removeScreenshot, removeObject, listStalePending, directUploadsSupported } from './storage.js';
 import { deleteFile as deleteDriveFile } from './drive.js';
 
 export function retentionDays() {
@@ -140,4 +140,24 @@ export async function purgeOldRecordings({
 
   log(`retention: clips done — ${deleted} deleted, ${failed} already missing or unreachable`);
   return { deleted, failed, cutoff: cutoff.toISOString(), skipped: false };
+}
+
+/**
+ * Direct uploads stage objects under `pending/` until finalize copies them to
+ * their real key. A device that took a grant and never finalized leaves an
+ * object behind that no row points at; this removes staged objects older than
+ * `maxAgeMs` (grants expire in 5 minutes, so a day is generous). One bounded
+ * listing per run -- the staging prefix only ever holds in-flight uploads.
+ * An R2 lifecycle rule on `<prefix>/pending/` is a recommended second net.
+ */
+export async function purgeStalePendingUploads({ maxAgeMs = 24 * 3600 * 1000, limit = 500, log = () => {}, list = listStalePending, remove = removeObject, supported = directUploadsSupported() } = {}) {
+  if (!supported) return { deleted: 0, failed: 0, skipped: true };
+  const stale = await list(new Date(Date.now() - maxAgeMs), limit);
+  let deleted = 0;
+  let failed = 0;
+  for (const reference of stale) {
+    try { await remove(reference); deleted += 1; } catch (err) { failed += 1; log(`retention: could not remove staged upload: ${err.message}`); }
+  }
+  log(`retention: staged uploads — ${deleted} removed, ${failed} failed`);
+  return { deleted, failed, skipped: false };
 }

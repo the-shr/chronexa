@@ -55,6 +55,14 @@ for Production. Values come from your `.env` — this file lists the names only.
 | `R2_BUCKET` | Bucket name |
 | `R2_PREFIX` | Key prefix inside the bucket |
 
+With `STORAGE_DRIVER=r2` the desktop app uploads screenshots straight to R2 using
+5-minute presigned URLs minted by the server, then confirms with the server. No
+CORS rule is needed (the desktop app uploads from its main process, not a
+browser). The API token needs object read, write, delete and list. Uploads are
+staged under `<R2_PREFIX>/pending/`; the daily purge cron removes staged objects
+older than a day, and an R2 lifecycle rule expiring that prefix after 1 day is a
+sensible second net. The local driver keeps the proxied upload path.
+
 ### Rate limiting (Upstash Redis)
 
 | Name | What it is |

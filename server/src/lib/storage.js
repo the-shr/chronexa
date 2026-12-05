@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createReadStream } from 'node:fs';
 import { Readable } from 'node:stream';
+import { presignUrl } from './sigv4-presign.js';
 
 /**
  * Screenshot storage with two drivers.
@@ -208,3 +209,72 @@ export const removeScreenshot = removeObject;
 export const putAvatar = (key, bytes, contentType) => putObject(`avatars/${key}`, bytes, contentType);
 export const getAvatar = getObject;
 export const removeAvatar = removeObject;
+
+/* ------------------------- direct (presigned) uploads ------------------------ */
+
+/** Devices may PUT straight to the bucket only when R2 is the active driver. */
+export const directUploadsSupported = () => driver === 'r2' && R2_CONFIGURED;
+
+export const DIRECT_UPLOAD_TTL_SECONDS = 300;
+
+/** Staging area for direct uploads: not referenced by any row until finalized. */
+export const pendingKey = (key) => `pending/${key}`;
+export const pendingReference = (key) => `r2:${keyPrefix()}/${pendingKey(key)}`;
+export const finalReference = (key) => `r2:${keyPrefix()}/${key}`;
+
+/**
+ * A URL that lets the holder PUT exactly one object (exact key, content type
+ * and byte length are part of the signature) for a few minutes.
+ */
+export function presignUpload(reference, { contentType, contentLength, expires = DIRECT_UPLOAD_TTL_SECONDS, now = new Date() }) {
+  const endpoint = new URL(process.env.R2_ENDPOINT);
+  return presignUrl({
+    method: 'PUT',
+    host: endpoint.host,
+    protocol: endpoint.protocol.replace(':', ''),
+    path: `${endpoint.pathname.replace(/\/+$/, '')}/${process.env.R2_BUCKET}/${stripScheme(reference)}`,
+    accessKeyId: process.env.R2_ACCESS_KEY_ID,
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+    expires: Math.min(DIRECT_UPLOAD_TTL_SECONDS, expires),
+    headers: { 'content-type': contentType, 'content-length': contentLength },
+    now,
+  });
+}
+
+/** Size/content type of a stored object, or null when it does not exist. */
+export async function headObject(reference) {
+  const { HeadObjectCommand } = await import('@aws-sdk/client-s3');
+  try {
+    const res = await (await s3Client()).send(new HeadObjectCommand({ Bucket: process.env.R2_BUCKET, Key: stripScheme(reference) }));
+    return { size: res.ContentLength, contentType: res.ContentType };
+  } catch (error) {
+    if (error?.$metadata?.httpStatusCode === 404 || error?.name === 'NotFound' || error?.name === 'NoSuchKey') return null;
+    throw error;
+  }
+}
+
+/** First bytes of an object, to check the JPEG magic number without a full download. */
+export async function readObjectHead(reference, length = 2) {
+  const { GetObjectCommand } = await import('@aws-sdk/client-s3');
+  const res = await (await s3Client()).send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET, Key: stripScheme(reference), Range: `bytes=0-${length - 1}` }));
+  return Buffer.from(await res.Body.transformToByteArray());
+}
+
+export async function copyObject(fromReference, toReference) {
+  const { CopyObjectCommand } = await import('@aws-sdk/client-s3');
+  await (await s3Client()).send(new CopyObjectCommand({
+    Bucket: process.env.R2_BUCKET,
+    Key: stripScheme(toReference),
+    CopySource: `${process.env.R2_BUCKET}/${stripScheme(fromReference).split('/').map(encodeURIComponent).join('/')}`,
+    CacheControl: 'private, max-age=31536000, immutable',
+    MetadataDirective: 'REPLACE',
+    ContentType: 'image/jpeg',
+  }));
+}
+
+/** Staged objects last modified before `cutoff` (bounded; the staging prefix stays small). */
+export async function listStalePending(cutoff, limit = 500) {
+  const { ListObjectsV2Command } = await import('@aws-sdk/client-s3');
+  const res = await (await s3Client()).send(new ListObjectsV2Command({ Bucket: process.env.R2_BUCKET, Prefix: `${keyPrefix()}/pending/`, MaxKeys: limit }));
+  return (res.Contents || []).filter((o) => o.LastModified && o.LastModified < cutoff).map((o) => `r2:${o.Key}`);
+}
