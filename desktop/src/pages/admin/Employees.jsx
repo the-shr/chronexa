@@ -4,25 +4,30 @@ import { humanDuration, clockTime, dayLabel } from '../../lib/format.js';
 import './employees.css';
 import ActivityHistory from './ActivityHistory.jsx';
 import DeviceDiagnostics from './DeviceDiagnostics.jsx';
+import { readViewState, saveViewState } from '../../lib/view-state.js';
 
 const dhakaDay = (offset = 0) => new Date(Date.now() + 21600000 + offset * 86400000).toISOString().slice(0, 10);
 const statusOf = (person) => !person.active ? 'Inactive' : person.online ? 'Online now' : 'Offline';
 const rankedUsers = (users) => users.filter((person) => person.rank).sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
 
-function Employees({ previewUserIds = null }) {
-  const [period, setPeriod] = useState('month');
+function Employees({ previewUserIds = null, accountKey = null }) {
+  // Restored after a renderer reload; role previews never read or write it (their scope differs from the account's).
+  const keep = previewUserIds === null && accountKey;
+  const [saved] = useState(() => keep ? readViewState(accountKey).employees || {} : {});
+  const [period, setPeriod] = useState(saved.period || 'month');
   const roster = useRoster(period);
   const periodLabel = period === 'month' ? 'month' : 'week';
-  const [section, setSection] = useState('team');
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('active');
-  const [role, setRole] = useState('all');
-  const [department, setDepartment] = useState('all');
-  const [progress, setProgress] = useState('all');
-  const [userId, setUserId] = useState('');
-  const [view, setView] = useState('time');
-  const [selectedDay, setSelectedDay] = useState(() => dhakaDay());
+  const [section, setSection] = useState(saved.section || 'team');
+  const [search, setSearch] = useState(saved.search || '');
+  const [status, setStatus] = useState(saved.status || 'active');
+  const [role, setRole] = useState(saved.role || 'all');
+  const [department, setDepartment] = useState(saved.department || 'all');
+  const [progress, setProgress] = useState(saved.progress || 'all');
+  const [userId, setUserId] = useState(saved.userId || '');
+  const [view, setView] = useState(saved.view || 'time');
+  const [selectedDay, setSelectedDay] = useState(() => saved.selectedDay && saved.selectedDay >= dhakaDay(-365) && saved.selectedDay <= dhakaDay() ? saved.selectedDay : dhakaDay());
   const [screenshotPage, setScreenshotPage] = useState(1);
+  useEffect(() => { if (keep) saveViewState(accountKey, 'employees', { period, section, search, status, role, department, progress, userId, view, selectedDay }); }, [keep, accountKey, period, section, search, status, role, department, progress, userId, view, selectedDay]);
   const detail = useEmployee(userId, selectedDay.slice(0, 7));
   const shots = useScreenshots(userId, screenshotPage, Boolean(userId) && view === 'screens');
   const clips = useRecordings(userId, Boolean(userId) && view === 'recordings');
@@ -53,6 +58,13 @@ function Employees({ previewUserIds = null }) {
     element.showModal();
     return () => { element.close(); lastFocus.current?.focus(); };
   }, [userId]);
+  // A restored employee or filter may no longer exist; fall back silently once the roster is known.
+  useEffect(() => {
+    if (!roster.data || roster.loading) return;
+    if (userId && !scopedUsers.some((person) => person.id === userId)) setUserId('');
+    if (role !== 'all' && !scopedUsers.some((person) => person.role === role)) setRole('all');
+    if (department !== 'all' && !scopedUsers.some((person) => (person.department || 'Unassigned') === department)) setDepartment('all');
+  }, [roster.data, roster.loading, scopedUsers.length]);
   useEffect(() => { if (!shots.loading && screenshotPage > pages) setScreenshotPage(pages); }, [shots.loading, screenshotPage, pages]);
   function openEmployee(id) { lastFocus.current = document.activeElement; setUserId(id); setView('time'); setSelectedDay(dhakaDay()); setScreenshotPage(1); }
   function changeDay(offset) { const next = new Date(selectedDay + 'T12:00:00Z'); next.setUTCDate(next.getUTCDate() + offset); const value = next.toISOString().slice(0, 10); if (value >= dhakaDay(-365) && value <= dhakaDay()) setSelectedDay(value); }

@@ -98,6 +98,7 @@ contextBridge.exposeInMainWorld('api', {
     checkUpdate: () => invoke('app:update-check'),
     releasePolicy: () => invoke('app:release-policy'),
     onReleasePolicy: (fn) => subscribe('app:release-policy', fn),
+    storageStatus: () => invoke('app:storage-status'),
     quit: () => invoke('app:quit'),
     openUpdate: (url) => invoke('app:open-update', url),
     installUpdate: () => invoke('app:install-update'),

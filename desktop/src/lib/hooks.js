@@ -150,6 +150,17 @@ export function useReleasePolicy() {
   return policy;
 }
 
+// Null until known. Only a definite `available: false` should warn; a failed query must not.
+export function useStorageStatus() {
+  const [status, setStatus] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    window.api.app.storageStatus?.().then((next) => alive && setStatus(next)).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  return status;
+}
+
 export function useUpdateCheck() {
   const [state, setState] = useState(null);
 
