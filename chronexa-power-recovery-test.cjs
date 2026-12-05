@@ -15,7 +15,31 @@ try {
   fs.writeFileSync(`${file}.bak`, JSON.stringify({ hours: 2 }));
   assert.deepEqual(new JsonStore(file, {}).read(), { hours: 2 }, 'Backup must survive a corrupt primary write');
   fs.rmSync(`${file}.bak`);
-  assert.throws(() => new JsonStore(file, {}).read(), /Could not recover local data/, 'Corrupt data must never silently become empty');
+  const { takeRecoveries } = require('./desktop/electron/lib/jsonstore');
+  takeRecoveries();
+  assert.deepEqual(new JsonStore(file, { hours: 0 }).read(), { hours: 0 }, 'Unrecoverable data must not stop the app at every launch');
+  const setAside = fs.readdirSync(root).filter(name => name.includes('.corrupt-'));
+  assert.equal(setAside.length, 2, 'Every damaged copy must be kept, never deleted');
+  assert.equal(fs.readFileSync(path.join(root, setAside.find(name => name.startsWith('atomic.json.corrupt-'))), 'utf8'), '{broken');
+  assert.ok(!fs.existsSync(file) && !fs.existsSync(`${file}.tmp`), 'Damaged copies must not be re-read at the next launch');
+  assert.equal(takeRecoveries()[0].file, 'atomic.json', 'A recovery must be reported to diagnostics');
+  assert.deepEqual(new JsonStore(file, { hours: 0 }).read(), { hours: 0 }, 'The next launch starts cleanly');
+
+  const { RowJournal } = require('./desktop/electron/lib/row-journal');
+  const journalFile = path.join(root, 'rows.json');
+  fs.writeFileSync(journalFile, JSON.stringify({ rows: [{ id: 'a', v: 1 }] }));
+  fs.writeFileSync(`${journalFile}.journal`, `${JSON.stringify({ put: { id: 'b', v: 2 } })}\n{"put":{"id":"c"\n${JSON.stringify({ put: { id: 'a', v: 3 } })}\n`);
+  const journal = new RowJournal(journalFile, { rows: [] });
+  assert.deepEqual(journal.read().rows.map(row => [row.id, row.v]).sort(), [['a', 3], ['b', 2]], 'A damaged journal line must not discard the records around it');
+  assert.equal(fs.statSync(`${journalFile}.journal`).size, 0, 'Good records are folded into the snapshot');
+  assert.ok(fs.readdirSync(root).some(name => name.startsWith('rows.json.journal.corrupt-')), 'The damaged journal is kept');
+  assert.deepEqual(new RowJournal(journalFile, { rows: [] }).read().rows.map(row => [row.id, row.v]).sort(), [['a', 3], ['b', 2]], 'The next launch reads the repaired snapshot');
+  assert.equal(takeRecoveries()[0].file, 'rows.json');
+
+  const locked = path.join(root, 'locked.json');
+  fs.mkdirSync(locked);
+  assert.throws(() => new JsonStore(locked, {}).read(), /Could not read local data/, 'An unreadable file is not treated as corrupt and replaced');
+  fs.rmSync(locked, { recursive: true });
 
   const session = {
     id: 'power-cut-session', startedAt: '2026-11-01T09:00:00.000Z', endedAt: null,

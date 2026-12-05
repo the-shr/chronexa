@@ -20,6 +20,7 @@ const paths = require('./lib/paths');
 const log = require('./lib/log');
 const diagnostics = require('./lib/diagnostics');
 const { createAttendanceCache } = require('./lib/attendance-cache.cjs');
+const { takeRecoveries } = require('./lib/jsonstore');
 
 // A second instance would double-count time and fight over the data files.
 if (!app.requestSingleInstanceLock()) {
@@ -35,6 +36,26 @@ let todayRequest;
 let lastTodayRequestAt = 0;
 let trackingAccount;
 process.on('uncaughtExceptionMonitor', error => { diagnostics.record('app',false,error); diagnostics.stop(); });
+
+// One failed startup step must not stop the steps after it. Before this, any
+// throw during bootstrap skipped the update check and left the window on
+// "Checking for updates…" at every launch, with nothing logged.
+const startupFailures = [];
+let updatePolicyStarted = null;
+function step(name, fn) {
+  try { return fn(); } catch (error) { startupFailures.push(name); log.error(`startup: ${name} failed`, error); return undefined; }
+}
+function startUpdatePolicy() {
+  if (!updatePolicyStarted) updatePolicyStarted = updatePolicy.start();
+  return updatePolicyStarted;
+}
+function reportStartupProblems() {
+  for (const item of takeRecoveries()) {
+    log.warn('storage: damaged local data set aside', item.file, item.kept.join(', '));
+    diagnostics.record('app', false, 'Recovered damaged local data');
+  }
+  for (const name of startupFailures.splice(0)) diagnostics.record('app', false, `Startup step ${name} failed`);
+}
 app.on('web-contents-created', (_event, contents) => {
   contents.on('render-process-gone', () => diagnostics.record('app',false,'Renderer crashed'));
 });
@@ -44,28 +65,29 @@ app.on('web-contents-created', (_event, contents) => {
 app.whenReady().then(() => {
   settings.init();
   updatePolicy.init({ onInstall: () => updater.install({ beforeInstall: saveBeforeUpdate }), canInstallAutomatically: () => auth.isSignedIn() });
-  auth.init();
-  attendanceProof = createAttendanceCache({
+  step('auth', () => auth.init());
+  step('attendance', () => { attendanceProof = createAttendanceCache({
     onInvalidated: reason => {
       attendanceRevision++; attendanceCache = null;
       windows.broadcast('attendance:invalidated', { reason });
     },
     onObserved: data => { attendanceRevision++; attendanceCache = { data, at: Date.now() }; windows.broadcast('attendance:changed', data); },
-  });
+  }); });
   tasks.on('attendance-state', data => {
-    if (attendanceProof.observe(auth.get().token, settings.get().work, data)) attendanceRevision++;
+    if (attendanceProof?.observe(auth.get().token, settings.get().work, data)) attendanceRevision++;
   });
-  tasks.on('attendance-denied', () => attendanceProof.clear('access-denied'));
-  db.init();
-  tasks.init();
-  profile.init();
-  admin.init();
-  recorder.init();
-  policy.init();
-  diagnostics.start({app,auth,settings,tracker,db});
+  tasks.on('attendance-denied', () => attendanceProof?.clear('access-denied'));
+  step('db', () => db.init());
+  step('tasks', () => tasks.init());
+  step('profile', () => profile.init());
+  step('admin', () => admin.init());
+  step('recorder', () => recorder.init());
+  step('policy', () => policy.init());
+  step('diagnostics', () => diagnostics.start({app,auth,settings,tracker,db}));
+  reportStartupProblems();
 
   windows.createMainWindow({ onCloseRequest: handleMainClose });
-  tray.create({
+  step('tray', () => { tray.create({
     onStart: () => { if (!updatePolicy.snapshot().blocked) ensureCheckedIn().then(() => tracker.start()).catch(() => windows.createMainWindow({ onCloseRequest: handleMainClose })); },
     onPause: () => tracker.pause(),
     onResume: () => { if (!updatePolicy.snapshot().blocked) ensureCheckedIn().then(() => tracker.resume()).catch(() => windows.createMainWindow({ onCloseRequest: handleMainClose })); },
@@ -73,14 +95,14 @@ app.whenReady().then(() => {
     onShow: () => windows.createMainWindow({ onCloseRequest: handleMainClose }),
     onQuit: () => quitApp(),
   });
-  tray.update(tracker.snapshot(), { blocked: updatePolicy.snapshot().blocked });
+  tray.update(tracker.snapshot(), { blocked: updatePolicy.snapshot().blocked }); });
 
-  wireTracker();
-  wireSystemEvents();
-  applyLaunchOnLogin();
+  step('tracker events', () => wireTracker());
+  step('system events', () => wireSystemEvents());
+  step('launch on login', () => applyLaunchOnLogin());
   let syncSettings = JSON.stringify(settings.get().sync);
   settings.onChange(() => {
-    if (auth.isSignedIn()) attendanceProof.get(auth.get().token, settings.get().work);
+    if (auth.isSignedIn()) attendanceProof?.get(auth.get().token, settings.get().work);
     windows.broadcast('settings:changed', settings.publicView());
     windows.updateOverlay(tracker.snapshot());
     applyLaunchOnLogin();
@@ -96,7 +118,7 @@ app.whenReady().then(() => {
     windows.broadcast('app:release-policy', policy);
     tray.update(tracker.snapshot(), { blocked: policy.blocked });
   });
-  sync.start();
+  step('sync', () => sync.start());
   // Routine policy and today-state travel with the task workspace sync.
 
   tasks.on('changed', (list) => windows.broadcast('tasks:changed', list));
@@ -104,7 +126,7 @@ app.whenReady().then(() => {
     policy.apply(workspace.policy);
     if (workspace.today) { tracker.remoteToday = workspace.today; lastTodayRequestAt = Date.now(); }
   });
-  tasks.start();
+  step('task sync', () => tasks.start());
 
   // A rejected token used to be a log line and nothing else; the employee saw
   // a dashboard that had quietly stopped syncing.
@@ -114,7 +136,7 @@ app.whenReady().then(() => {
       tracker.captureEpoch++;
       trackingAccount = token;
       attendanceCache = null;
-      attendanceProof.clear();
+      attendanceProof?.clear();
       attendanceRevision++;
       todayRequest = null;
       lastTodayRequestAt = 0;
@@ -126,12 +148,12 @@ app.whenReady().then(() => {
     if (status.signedIn) updatePolicy.preferencesChanged();
   });
   trackingAccount = auth.isSignedIn() ? auth.get().token : null;
-  refreshTrackedToday();
+  step('today', () => refreshTrackedToday());
   app.on('browser-window-focus', refreshTrackedToday);
   // Focus still permits a fresh read; the periodic workspace sync owns refresh.
 
   profile.on('changed', (p) => windows.broadcast('profile:changed', p));
-  profile.refresh().catch(() => {});
+  step('profile refresh', () => profile.refresh().catch(() => {}));
   // A task ticked offline only reaches the server on the next sync; pull the
   // authoritative list straight after so the two cannot drift.
   sync.on('status', (status) => {
@@ -140,11 +162,18 @@ app.whenReady().then(() => {
 
   // Admins are not tracked -- they run this build to watch the team, and
   // auto-starting a session for them would put phantom hours in the reports.
-  updatePolicy.start().then(() => {
+  reportStartupProblems();
+  startUpdatePolicy().then(() => {
     if (!updatePolicy.snapshot().blocked && auth.isSignedIn() && settings.get().general.startTrackingOnLaunch) ensureCheckedIn().then(() => tracker.start()).catch(() => {});
   }).catch((error) => log.warn('update policy:', error.message));
 
   log.info('app: ready, data dir =', paths.root());
+}).catch((error) => {
+  // Last resort: show the window and still run the update check, so the
+  // screen offers Retry/Sign out instead of waiting forever.
+  log.error('startup: failed', error);
+  try { windows.createMainWindow({ onCloseRequest: handleMainClose }); } catch { /* logged above */ }
+  startUpdatePolicy().catch((err) => log.warn('update policy:', err.message));
 });
 
 app.on('window-all-closed', () => {

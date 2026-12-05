@@ -27,15 +27,21 @@ class JsonStore {
     const candidates = [this.filePath, `${this.filePath}.tmp`, `${this.filePath}.bak`]
       .filter(candidate => fs.existsSync(candidate))
       .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-    let found = false;
     for (const candidate of candidates) {
-      found = true;
+      let raw;
+      // An unreadable file (locked by antivirus, permissions) is not proof of
+      // corruption: refuse rather than replace bytes that may still be good.
+      try { raw = fs.readFileSync(candidate, 'utf8'); } catch (error) { throw new Error(`Could not read local data: ${path.basename(candidate)} (${error.code || error.message})`); }
       try {
-        this._data = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+        this._data = JSON.parse(raw);
         return this._data;
       } catch { /* Try the last atomic write or backup. */ }
     }
-    if (found) throw new Error(`Could not recover local data: ${path.basename(this.filePath)}`);
+    // Every copy is unparseable (typically a power cut mid-write). Throwing here
+    // used to stop the app at every launch, and reinstalling did not help
+    // because the folder survives uninstall. Set the damaged copies aside, never
+    // delete them, so they can be recovered by hand, and start from defaults.
+    if (candidates.length) quarantine(candidates, this.filePath);
     this._data = structuredClone(this.fallback);
     return this._data;
   }
@@ -70,4 +76,27 @@ class JsonStore {
   }
 }
 
-module.exports = { JsonStore };
+const recoveries = [];
+
+/** Move damaged files to `<name>.corrupt-<time>` and remember it for diagnostics. */
+function quarantine(files, store) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const kept = [];
+  for (const file of files) {
+    const target = `${file}.corrupt-${stamp}`;
+    try { fs.renameSync(file, target); kept.push(path.basename(target)); }
+    catch {
+      try { fs.copyFileSync(file, target); kept.push(path.basename(target)); } catch { /* Checked below. */ }
+    }
+  }
+  // Starting from defaults would overwrite the original at the next save, so
+  // only do it once every damaged copy is safely preserved.
+  if (kept.length !== files.length) throw new Error(`Could not set aside damaged local data: ${path.basename(store)}`);
+  noteRecovery(path.basename(store), kept);
+}
+function noteRecovery(file, kept) { recoveries.push({ file, kept, at: new Date().toISOString() }); }
+
+/** Damaged local files set aside since the last call. */
+function takeRecoveries() { return recoveries.splice(0); }
+
+module.exports = { JsonStore, quarantine, noteRecovery, takeRecoveries };

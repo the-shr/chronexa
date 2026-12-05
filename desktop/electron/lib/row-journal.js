@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { JsonStore } = require('./jsonstore');
+const { JsonStore, noteRecovery } = require('./jsonstore');
 
 // Keep the legacy JSON snapshot readable. Frequent row updates append small
 // durable records; occasional compaction bounds recovery work and disk use.
@@ -10,22 +10,36 @@ class RowJournal extends JsonStore {
   read() {
     const data = super.read();
     if (this.index) return data;
+    if (!Array.isArray(data.rows)) data.rows = [];
     const rows = new Map(data.rows.map(row => [row.id, row]));
+    let damaged = false;
     if (fs.existsSync(this.journal)) {
       const bytes = fs.readFileSync(this.journal);
       const end = bytes.lastIndexOf(10);
       const text = end < 0 ? '' : bytes.subarray(0, end + 1).toString('utf8');
       for (const line of text.split('\n')) {
         if (!line) continue;
-        const entry = JSON.parse(line); // Corruption before the last record is an error.
-        if (entry.put?.id) rows.set(entry.put.id, entry.put);
-        else if (typeof entry.drop === 'string') rows.delete(entry.drop);
-        else throw new Error('Invalid local journal record');
+        // A damaged record must not stop every later launch: skip it, keep the
+        // rest, and set the original journal aside below.
+        let entry;
+        try { entry = JSON.parse(line); } catch { damaged = true; continue; }
+        if (entry?.put?.id) rows.set(entry.put.id, entry.put);
+        else if (typeof entry?.drop === 'string') rows.delete(entry.drop);
+        else damaged = true;
       }
-      if (end + 1 !== bytes.length) fs.truncateSync(this.journal, end + 1);
+      if (!damaged && end + 1 !== bytes.length) fs.truncateSync(this.journal, end + 1);
     }
     data.rows = [...rows.values()];
     this.index = new Map(data.rows.map((row, i) => [row.id, i]));
+    if (damaged) {
+      // Keep a copy of the original, then fold the good records into the
+      // snapshot so the bad line is not re-read at every launch.
+      const kept = `${this.journal}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+      fs.copyFileSync(this.journal, kept);
+      JsonStore.prototype.flush.call(this);
+      fs.truncateSync(this.journal, 0);
+      noteRecovery(path.basename(this.filePath), [path.basename(kept)]);
+    }
     return data;
   }
   putRow(row) {

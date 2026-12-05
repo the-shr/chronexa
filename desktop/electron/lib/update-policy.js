@@ -61,16 +61,23 @@ function refresh() {
   if (refreshing) return refreshing;
   refreshing = Promise.resolve().then(async () => {
     checking = true; emit();
-    const next = await updater.check();
-    if (next.error) {
-      error = next.error;
-      // A remembered required update stays locked across network failures/restarts.
+    try {
+      const next = await updater.check();
+      if (next.error) {
+        error = next.error;
+        // A remembered required update stays locked across network failures/restarts.
+        checked = Boolean(manifest);
+      } else {
+        manifest = next; error = null; checked = true;
+        store?.write({ manifest }); store?.flush();
+      }
+    } catch (err) {
+      // Never leave the window on "Checking for updates…": show Retry instead.
+      error = err?.message || String(err);
       checked = Boolean(manifest);
-    } else {
-      manifest = next; error = null; checked = true;
-      store.write({ manifest }); store.flush();
+    } finally {
+      checking = false; emit();
     }
-    checking = false; emit();
     maybeInstall().catch(() => {});
     return snapshot();
   }).finally(() => { refreshing = null; });

@@ -19,6 +19,8 @@ async function trackerTests() {
   const tracker = load('desktop/electron/lib/tracker.js', {
     electron: { powerMonitor: { getSystemIdleTime: () => 0 } }, 'node:perf_hooks': { performance: { now: () => mono } },
     './settings': { get: () => cfg }, './update-policy': { assertAllowed() {} }, './log': { info() {}, warn() {} },
+    // The day-boundary check must read the same fake clock, or the test fails on any other real date.
+    './workday': load('desktop/electron/lib/workday.js', {}, { Date: Clock }),
     './db': { upsertSession: row => rows.set(row.id, { ...row }), getSession: id => rows.get(id), enqueue: item => queue.push(item), flushTracking() {}, addScreenshots() {}, totalsOnDay: () => ({ activeSeconds: 0, idleSeconds: 0 }) },
     './screenshots': { capture: () => new Promise(resolve => { finishCapture = resolve; }), remove: row => removed.push(row.id) },
   }, { Date: Clock, setInterval: () => 1, clearInterval() {} });
