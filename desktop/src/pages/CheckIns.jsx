@@ -2,15 +2,17 @@ import { useEffect, useMemo, useState } from 'react';
 import CheckInCard from '../components/CheckInCard.jsx';
 import { dhakaClock, punctuality } from '../lib/check-ins.js';
 import { useSettings } from '../lib/hooks.js';
+import { readViewState, saveViewState } from '../lib/view-state.js';
 
 const currentMonth = () => new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString().slice(0, 7);
 const shiftMonth = (month, offset) => { const [year, part] = month.split('-').map(Number); return new Date(Date.UTC(year, part - 1 + offset, 1)).toISOString().slice(0, 7); };
 
-export default function CheckIns({ attendance, onCheckIn, onRefresh }) {
+export default function CheckIns({ attendance, onCheckIn, onRefresh, accountKey = null }) {
   const [settings] = useSettings();
-  const [month, setMonth] = useState(currentMonth);
+  const [saved] = useState(() => accountKey ? readViewState(accountKey).checkins || {} : {});
+  const [month, setMonth] = useState(() => saved.month && saved.month <= currentMonth() ? saved.month : currentMonth());
   const [history, setHistory] = useState([]);
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(saved.selected || null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [refreshRevision, setRefreshRevision] = useState(0);
@@ -21,6 +23,8 @@ export default function CheckIns({ attendance, onCheckIn, onRefresh }) {
   const count = new Date(year, part, 0).getDate();
   const offset = (new Date(year, part - 1, 1).getDay() + 6) % 7;
   const cells = [...Array(offset).fill(null), ...Array.from({ length: count }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`)];
+  // Declared after the history effect: keep that effect first.
+  useEffect(() => { if (accountKey) saveViewState(accountKey, 'checkins', { month, selected }); }, [accountKey, month, selected]);
   const chosen = selected?.startsWith(month) ? selected : `${month}-${String(Math.min(count, new Date(Date.now() + 21600000).getUTCDate())).padStart(2, '0')}`;
   return <section className="checkins-page"><header className="my-tasks-head"><h1>Check-ins</h1><button className="btn" disabled={busy} onClick={async () => { try { await onRefresh?.(); } catch { /* The attendance banner offers retry. */ } setRefreshRevision(value => value + 1); }}>Refresh</button></header>
     {settings && <CheckInCard attendance={attendance} work={settings.work} onCheckIn={onCheckIn} />}

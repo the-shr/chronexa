@@ -41,9 +41,11 @@ process.on('uncaughtExceptionMonitor', error => { diagnostics.record('app',false
 // throw during bootstrap skipped the update check and left the window on
 // "Checking for updates…" at every launch, with nothing logged.
 const startupFailures = [];
+// Read-only fact for the UI: without the db step nothing can be recorded, and the user must be told.
+let localStorageFailed = false;
 let updatePolicyStarted = null;
 function step(name, fn) {
-  try { return fn(); } catch (error) { startupFailures.push(name); log.error(`startup: ${name} failed`, error); return undefined; }
+  try { return fn(); } catch (error) { startupFailures.push(name); if (name === 'db') localStorageFailed = true; log.error(`startup: ${name} failed`, error); return undefined; }
 }
 function startUpdatePolicy() {
   if (!updatePolicyStarted) updatePolicyStarted = updatePolicy.start();
@@ -475,6 +477,7 @@ handle('window:close-idle-warning', () => windows.closeIdleWindow());
 handle('app:version', () => app.getVersion());
 handle('app:update-check', async () => (await updatePolicy.refresh()).manifest);
 handle('app:release-policy', () => updatePolicy.snapshot());
+handle('app:storage-status', () => ({ available: !localStorageFailed }));
 handle('app:quit', () => quitApp());
 handle('app:update-status', () => updater.status());
 handle('app:install-update', () => updater.install({ beforeInstall: saveBeforeUpdate }));

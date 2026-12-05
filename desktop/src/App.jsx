@@ -9,10 +9,12 @@ import SignIn from './pages/SignIn.jsx';
 const Policy = lazy(() => import('./pages/admin/Policy.jsx'));
 const Employees = lazy(() => import('./pages/admin/Employees.jsx'));
 import { refreshView, useViewRefresh } from './lib/view-refresh.js';
-import { useTrackerState, useTasks, useTheme, useAccount, useProfile, useReleasePolicy } from './lib/hooks.js';
+import { useTrackerState, useTasks, useTheme, useAccount, useProfile, useReleasePolicy, useStorageStatus } from './lib/hooks.js';
 import RequiredUpdate from './components/RequiredUpdate.jsx';
 import SessionBanner from './components/SessionBanner.jsx';
 import UpdateBanner from './components/UpdateBanner.jsx';
+import StorageBanner from './components/StorageBanner.jsx';
+import { readViewState, saveViewState, restoreTab } from './lib/view-state.js';
 import { IconSun, IconMoon } from './components/Icons.jsx';
 import { useAttendance } from './lib/use-attendance.js';
 
@@ -33,15 +35,17 @@ const TABS = [
 
 export default function App() {
   const policy = useReleasePolicy();
+  const storage = useStorageStatus();
   const [account, refreshAccount] = useAccount();
   if (!account) return <div className="fallback"><div className="fallback-card"><p>Starting…</p></div></div>;
   if (!account.signedIn) return <SignIn onSignedIn={refreshAccount} />;
   if (policy.blocked) return <RequiredUpdate policy={policy} />;
-  return <Application update={policy.manifest} account={account} refreshAccount={refreshAccount} />;
+  return <Application storage={storage} update={policy.manifest} account={account} refreshAccount={refreshAccount} />;
 }
 
-function Application({ update, account, refreshAccount }) {
-  const [tab, setTab] = useState('tracker');
+function Application({ storage, update, account, refreshAccount }) {
+  const accountKey = account?.user?.id;
+  const [tab, setTab] = useState(() => restoreTab(account));
   const [previewRoles, setPreviewRoles] = useState([]);
   const [previewId, setPreviewId] = useState('');
   const [previewMemberId, setPreviewMemberId] = useState('');
@@ -57,6 +61,19 @@ function Application({ update, account, refreshAccount }) {
     subscribe: subscribeAttendance, view: tab,
   });
   const { profile } = useProfile();
+  // Persist the tab and the main view's scroll so a real document reload lands where the user was.
+  const [restoredScroll] = useState(() => { const app = readViewState(accountKey).app; return { value: app?.tab === tab ? app.scroll : 0 }; });
+  useEffect(() => { saveViewState(accountKey, 'app', { tab, scroll: restoredScroll.value }); }, [accountKey, tab]);
+  useEffect(() => {
+    if (!snapshot) return;
+    const view = document.querySelector('.content > div');
+    if (!view) return;
+    if (restoredScroll.value) { view.scrollTop = restoredScroll.value; restoredScroll.value = 0; }
+    let timer;
+    const onScroll = () => { clearTimeout(timer); timer = setTimeout(() => saveViewState(accountKey, 'app', { scroll: view.scrollTop }), 250); };
+    view.addEventListener('scroll', onScroll);
+    return () => { clearTimeout(timer); view.removeEventListener('scroll', onScroll); };
+  }, [accountKey, tab, Boolean(snapshot)]);
   const refreshTab = useCallback(() => {
     if (tab === 'tracker' || tab === 'tasks') return tasks.refresh();
     if (tab === 'checkins') return refreshAttendance();
@@ -188,6 +205,7 @@ function Application({ update, account, refreshAccount }) {
         </button>
       </header>
 
+      <StorageBanner status={storage} />
       <UpdateBanner update={update} />
       <SessionBanner account={account} onSignedIn={refreshAccount} />
       {attendance?.unavailable && <aside className="session-banner" role="status">Could not verify attendance. <button className="btn" onClick={() => refreshAttendance().catch(() => {})}>Retry attendance</button></aside>}
@@ -196,9 +214,9 @@ function Application({ update, account, refreshAccount }) {
         <div style={preview && tab !== 'employees' ? { pointerEvents: 'none' } : undefined}>
           {tab === 'tracker' && <Home snapshot={snapshot} tasks={tasks} account={account} profile={profile} attendance={attendance} onCheckIn={checkIn} onOpenCheckIns={() => setTab('checkins')} onOpenTasks={() => setTab('tasks')} />}
           {tab === 'tasks' && <Tasks tasks={tasks} snapshot={snapshot} account={account} attendance={attendance} onCheckIn={checkIn} />}
-          {tab === 'checkins' && <CheckIns attendance={attendance} onCheckIn={checkIn} onRefresh={refreshAttendance} />}
+          {tab === 'checkins' && <CheckIns accountKey={accountKey} attendance={attendance} onCheckIn={checkIn} onRefresh={refreshAttendance} />}
           {tab === 'activity' && <Activity snapshot={snapshot} onOpenCheckIns={() => setTab('checkins')} />}
-          {tab === 'employees' && canViewEmployees && <Employees key={`${previewId}:${previewMemberId}`} previewUserIds={previewPm ? [...new Set([...(preview.trackingConfigured ? preview.trackingUserIds : []), previewMemberId].filter(Boolean))] : null} />}
+          {tab === 'employees' && canViewEmployees && <Employees accountKey={accountKey} key={`${previewId}:${previewMemberId}`} previewUserIds={previewPm ? [...new Set([...(preview.trackingConfigured ? preview.trackingUserIds : []), previewMemberId].filter(Boolean))] : null} />}
           {tab === 'configuration' && canConfigure && <Policy onViewAs={isRealSuperAdmin && !preview ? openPreview : undefined} />}
           {tab === 'profile' && <Profile />}
         </div>
