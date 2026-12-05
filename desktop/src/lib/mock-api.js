@@ -179,6 +179,7 @@ export function installMockApi() {
     tasks: {
       list: async () => tasks,
       refresh: async () => tasks,
+      loadHistory: async () => ({ ...tasks, history: [], historyMore: false }),
       setStatus: async (id, status) => {
         const from = status === 'done' ? 'open' : 'done';
         const to = status === 'done' ? 'done' : 'open';

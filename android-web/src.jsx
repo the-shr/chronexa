@@ -22,6 +22,8 @@ function App(){
  const[update,setUpdate]=useState(null),[auto,setAuto]=useState(()=>localStorage.getItem('autoUpdate')!=='false');
  const [today,setToday]=useState(null);
  const actionPending=useRef(false), statusPending=useRef(null);
+ // Routine task cache (open + recently completed) and on-demand completed history. Memory only, cleared on sign-out.
+ const taskSync=useRef({token:null,rv:null,rows:[],fullAt:0,history:[],cursor:'',exhausted:false,generation:0}),[historyMore,setHistoryMore]=useState(true);
  const attendanceUnavailable=useRef(false);
  async function act(fn){
   if(actionPending.current)return;
@@ -35,7 +37,28 @@ function App(){
   statusPending.current=pending;
   return pending;
  }
- async function load(){const data=await request('/api/agent/tasks?sync=1&summary=1');setTasks(data.tasks||[]);if(data.attendance)setAttendance(data.attendance);if(data.policy)setPolicy(data.policy);if(data.today)setToday(data.today);}
+ function publishTasks(){const s=taskSync.current,routine=new Set(s.rows.map(t=>t.id));setTasks([...s.rows,...s.history.filter(t=>!routine.has(t.id))]);}
+ async function load(){
+  const s=taskSync.current,generation=s.generation;
+  let useSince=Boolean(s.token&&s.rv&&Date.now()-s.fullAt<3600000);
+  // A delta that cannot be applied safely is repeated once as a full request.
+  for(let attempt=0;attempt<2;attempt++){
+   const data=await request('/api/agent/tasks?sync=1&summary=1&delta=1'+(useSince?'&since='+encodeURIComponent(s.token):''));
+   if(s.generation!==generation)return;
+   if(data.attendance)setAttendance(data.attendance);if(data.policy)setPolicy(data.policy);if(data.today)setToday(data.today);
+   if(data.unchanged){if(data.sync)s.token=data.sync;return;}
+   const applied=applyTaskFeed({rows:s.rows,rv:s.rv},data);
+   if(!applied){useSince=false;s.token=null;continue;}
+   s.rows=applied.rows;s.rv=applied.rv;s.token=applied.rv&&data.sync?data.sync:null;if(!data.delta)s.fullAt=Date.now();
+   publishTasks();return;
+  }
+ }
+ async function loadHistory(){
+  const s=taskSync.current,generation=s.generation;if(s.exhausted)return;
+  const data=await request('/api/agent/tasks?history=1&summary=1&limit=25'+(s.cursor?'&cursor='+encodeURIComponent(s.cursor):''),'GET',undefined,{fresh:true});
+  if(s.generation!==generation||!Array.isArray(data.tasks))return;
+  s.history=appendHistory(s.history,data.tasks,s.rows.map(t=>t.id));s.cursor=data.nextCursor||'';s.exhausted=!data.nextCursor;setHistoryMore(!s.exhausted);publishTasks();
+ }
  useEffect(()=>{native('account').then(setAccount).catch(e=>setError(e.message));const back=()=>{if(document.querySelector('.monitor-lightbox')){window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));return;}const dialog=document.querySelector('dialog[open]');if(dialog)dialog.dispatchEvent(new Event('cancel',{cancelable:true}));else setTab('track');};window.addEventListener('chronexa-back',back);return()=>window.removeEventListener('chronexa-back',back);},[]);
  useEffect(()=>{
   if(!account?.signedIn)return;
@@ -45,7 +68,7 @@ function App(){
   return()=>clearInterval(interval);
  },[account?.signedIn,timer.running]);
  useEffect(()=>{
-  if(!account?.signedIn){setToday(null);setPolicy(null);setActivity(null);setTasks([]);setTimer({});return;}
+  if(!account?.signedIn){setToday(null);setPolicy(null);setActivity(null);setTasks([]);taskSync.current={token:null,rv:null,rows:[],fullAt:0,history:[],cursor:'',exhausted:false,generation:taskSync.current.generation+1};setHistoryMore(true);setTimer({});return;}
   let active=true;
   const loadToday=()=>{if(document.visibilityState!=='hidden')request('/api/agent/activity?scope=today').then(data=>{if(active)setToday(data);}).catch(()=>{});};
   const loadWorkspace=()=>{if(document.visibilityState!=='hidden')load().catch(e=>{if(active)setError(e.message);});};
@@ -81,7 +104,7 @@ function App(){
  const countIdle=today?.countIdleAsWork??policy?.idle?.countIdleAsWork;
  const todaySeconds=[...todaySessions.values()].reduce((sum,row)=>sum+(row.activeSeconds||0)+(countIdle?(row.idleSeconds||0):0),0);
  const captureRequired=policy?.screenshots?.enabled||policy?.recording?.enabled;
- return <MobileLayout {...{account,setAccount,tab,setTab,error,setError,busy,timer,setTimer,tasks,setTasks,taskId,setTaskId,note,setNote,policy,activity,setActivity,selectedDay,setSelectedDay,attendance,setAttendance,refreshAttendance,submitAttendance,update,auto,setAuto,floating,setFloating,act,refresh,load,checkUpdate,outdated,todaySeconds,current,captureRequired}}/>;
+ return <MobileLayout {...{account,setAccount,tab,setTab,error,setError,busy,timer,setTimer,tasks,setTasks,taskId,setTaskId,note,setNote,policy,activity,setActivity,selectedDay,setSelectedDay,attendance,setAttendance,refreshAttendance,submitAttendance,update,auto,setAuto,floating,setFloating,act,refresh,load,loadHistory,historyMore,checkUpdate,outdated,todaySeconds,current,captureRequired}}/>;
 }
 function compare(a,b){const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]-y[i];return 0;}
 createRoot(document.getElementById('root')).render(<App/>);

@@ -25,7 +25,7 @@ async function clientTest() {
     './paths': { tasksFile: () => 'unused' }, './jsonstore': { JsonStore: Store },
     './settings': { get: () => ({ sync: { serverUrl: 'https://example.test' } }) },
     './auth': { get: () => ({ token }), isSignedIn: () => true, authHeaders: () => ({}), markExpired: () => { expired++; } },
-    './db': { peekOutbox: () => [] }, './log': { warn() {} },
+    './db': { peekOutbox: () => [] }, './log': { warn() {} }, './task-delta': require('./desktop/electron/lib/task-delta'),
   };
   let responseStatus = 200;
   vm.runInNewContext(read('desktop/electron/lib/tasks.js'), {

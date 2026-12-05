@@ -90,3 +90,5 @@
 .mobile-profile h2{margin:8px 2px 10px;font-size:16px}
 .mobile-profile .mobile-toggle{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:8px 0;padding:13px 15px;border:1px solid #ffffff14;border-radius:15px;background:#1b1a21}
 @media(max-height:700px){.mobile-home .mobile-time-ring{width:min(42vw,150px);margin:8px auto 5px}.mobile-home .mobile-timer{padding:14px 17px}.mobile-home .mobile-day-grid article{padding:9px}}
+
+.mobile-task-older{display:flex;justify-content:center;padding:8px 3px}
