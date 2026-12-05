@@ -6,7 +6,7 @@
  * Creates and removes its own accounts.
  */
 import { prisma } from '../src/lib/db.js';
-import { createUser } from '../src/lib/users.js';
+import { createUser } from './test-fixtures.js';
 import { verifyPassword } from '../src/lib/password.js';
 import { removeAvatar } from '../src/lib/storage.js';
 

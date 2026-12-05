@@ -1,9 +1,11 @@
-import { prisma } from './db.js';
-import { hashPassword } from './password.js';
-import { ROLES, validatePassword, validateEmail, normaliseEmail } from './user-rules.js';
-
-// Re-exported so server-side callers only need one import.
-export { MIN_PASSWORD_LENGTH, ROLES, validatePassword, validateEmail, normaliseEmail } from './user-rules.js';
+/**
+ * User fixture helpers shared by the smoke scripts. These used to live in
+ * src/lib/users.js; no app code calls them, so they live with the tests.
+ * Each returns { error } on a rule violation instead of throwing.
+ */
+import { prisma } from '../src/lib/db.js';
+import { hashPassword } from '../src/lib/password.js';
+import { ROLES, validatePassword, validateEmail, normaliseEmail } from '../src/lib/user-rules.js';
 
 /**
  * Locking every admin out of the dashboard would need a database edit to undo,
@@ -18,15 +20,6 @@ export async function isLastActiveAdmin(userId) {
   return others === 0;
 }
 
-/* ------------------------------- mutations ------------------------------ */
-/*
- * These are plain functions rather than server actions so they can be covered
- * by scripts/admin-smoke.js. The server actions in the dashboard are thin
- * wrappers that check the session and then call straight through.
- *
- * Each returns { error } on a rule violation instead of throwing, so callers
- * can render the message inline.
- */
 
 export async function createUser({ name, email, role, password }) {
   const cleanName = String(name || '').trim();

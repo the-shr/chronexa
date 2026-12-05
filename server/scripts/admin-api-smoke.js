@@ -7,8 +7,8 @@
  * Creates and removes its own accounts. Needs the server running.
  */
 import { prisma } from '../src/lib/db.js';
-import { createUser } from '../src/lib/users.js';
-import { teamOverview, employeeDetail, startOfDay } from '../src/lib/overview.js';
+import { createUser } from './test-fixtures.js';
+import { employeeDetail, startOfDay } from '../src/lib/overview.js';
 
 const base = (process.argv[2] || 'http://localhost:3000').replace(/\/+$/, '');
 const PREFIX = `admin-api-${Date.now()}`;
@@ -89,40 +89,22 @@ const asWorker = (path, init) =>
 /* ------------------------------ the gate -------------------------------- */
 
 for (const path of [
-  '/api/agent/admin/overview',
   '/api/agent/admin/employees',
-  '/api/agent/admin/tasks',
   '/api/agent/admin/screenshots',
 ]) {
   const refused = await asWorker(path);
   check(`an employee is refused ${path.replace('/api/agent/admin', '')}`, refused.status === 401, `HTTP ${refused.status}`);
 }
 
-const anonymous = await fetch(`${base}/api/agent/admin/overview`);
+const anonymous = await fetch(`${base}/api/agent/admin/employees`);
 check('no token is refused', anonymous.status === 401, `HTTP ${anonymous.status}`);
 
-/* ------------------------------- overview ------------------------------- */
+/* ------------------------- retired admin surfaces ------------------------ */
 
-const overviewRes = await asAdmin('/api/agent/admin/overview?days=7');
-check('the admin gets the overview', overviewRes.ok, `HTTP ${overviewRes.status}`);
-const overview = await overviewRes.json();
-
-const mine = overview.people.find((p) => p.id === worker.id);
-check('the employee is listed', Boolean(mine));
-check('today adds up', mine?.todayActive === 7800, String(mine?.todayActive));
-check('idle is counted separately', mine?.todayIdle === 1500, String(mine?.todayIdle));
-check('the open session reads as tracking', mine?.live === true);
-check('and shows what they are on', mine?.currentTask === 'Payments refactor', mine?.currentTask);
-check('an idle stop is counted', mine?.idleStops === 1, String(mine?.idleStops));
-check('one bar per day', mine?.daily.length === 7, String(mine?.daily.length));
-check("today's bar carries the seconds", mine?.daily.at(-1).activeSeconds === 7800);
-check('the team total includes them', overview.team.todayActive >= 7800, String(overview.team.todayActive));
-check('the tracking count includes them', overview.team.tracking >= 1, String(overview.team.tracking));
-check('admins are not listed as employees', !overview.people.some((p) => p.id === boss.id));
-
-const shortRes = await asAdmin('/api/agent/admin/overview?days=1');
-const short = await shortRes.json();
-check('the range is adjustable', short.people.find((p) => p.id === worker.id)?.daily.length === 1);
+for (const path of ['/api/agent/admin/overview', '/api/agent/admin/tasks']) {
+  const retired = await asAdmin(path);
+  check(`${path.replace('/api/agent/admin', '')} is retired with HTTP 410`, retired.status === 410, `HTTP ${retired.status}`);
+}
 
 /* -------------------------------- detail -------------------------------- */
 
@@ -173,37 +155,8 @@ const suicide = await asAdmin('/api/agent/admin/employees', {
 });
 check('but not the account they are using', suicide.status === 400, `HTTP ${suicide.status}`);
 
-const stillWorks = await asAdmin('/api/agent/admin/overview');
+const stillWorks = await asAdmin('/api/agent/admin/employees');
 check('so their own token still works', stillWorks.ok, `HTTP ${stillWorks.status}`);
-
-/* --------------------------------- tasks -------------------------------- */
-
-const assigned = await asAdmin('/api/agent/admin/tasks', {
-  method: 'POST',
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ userId: worker.id, title: 'Ship the release', priority: 'high', estimateMinutes: 45 }),
-});
-check('an admin can assign work', assigned.status === 201, `HTTP ${assigned.status}`);
-const task = (await assigned.json()).task;
-check('it records who assigned it', task.createdById === boss.id);
-
-const employeeSees = await fetch(`${base}/api/agent/tasks`, { headers: { authorization: `Bearer ${workerLogin.token}` } });
-const { tasks: theirs } = await employeeSees.json();
-check('the employee agent receives it', theirs.some((t) => t.id === task.id));
-
-const patched = await asAdmin('/api/agent/admin/tasks', {
-  method: 'PATCH',
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ id: task.id, status: 'done' }),
-});
-check('and can close it', patched.ok && (await patched.json()).task.status === 'done');
-
-const filtered = await asAdmin(`/api/agent/admin/tasks?userId=${worker.id}&status=open`);
-const { tasks: open } = await filtered.json();
-check('the open filter excludes it', !open.some((t) => t.id === task.id), `${open.length} open`);
-
-const dropped = await asAdmin(`/api/agent/admin/tasks?id=${task.id}`, { method: 'DELETE' });
-check('and can delete it', dropped.ok, `HTTP ${dropped.status}`);
 
 /* ------------------------------ screenshots ----------------------------- */
 
@@ -228,8 +181,6 @@ check('deleting a missing capture is a 404', shotAgain.status === 404, `HTTP ${s
 
 /* ---------------------------- library, direct --------------------------- */
 
-const direct = await teamOverview({ days: 3 });
-check('the library agrees with the route', direct.people.find((p) => p.id === worker.id)?.todayActive === 7800);
 const detailDirect = await employeeDetail('nope');
 check('the library reports a missing employee', Boolean(detailDirect.error));
 

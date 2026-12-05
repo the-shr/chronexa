@@ -16,7 +16,7 @@ import {
   resetUserPassword,
   revokeUserDevices,
   isLastActiveAdmin,
-} from '../src/lib/users.js';
+} from './test-fixtures.js';
 
 const base = (process.argv[2] || 'http://localhost:3000').replace(/\/+$/, '');
 const TEST_PREFIX = 'admin-smoke-';

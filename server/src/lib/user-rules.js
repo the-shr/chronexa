@@ -1,7 +1,7 @@
 /**
  * Pure validation rules with no Node imports, so client components can share
  * them with the server. Anything touching crypto or the database belongs in
- * users.js instead -- importing that from a client component would pull
+ * a server-only module instead -- importing that from a client component would pull
  * node:crypto into the browser bundle and fail the build.
  */
 

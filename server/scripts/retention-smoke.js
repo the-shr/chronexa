@@ -7,7 +7,7 @@
  * Creates and removes its own data.
  */
 import { prisma } from '../src/lib/db.js';
-import { createUser } from '../src/lib/users.js';
+import { createUser } from './test-fixtures.js';
 import { putScreenshot, getScreenshot } from '../src/lib/storage.js';
 import { purgeOldScreenshots, purgeOldRecordings } from '../src/lib/retention.js';
 

@@ -8,7 +8,7 @@
  */
 import { rateLimit, resetAllRateLimits, LOGIN_LIMITS } from '../src/lib/rate-limit.js';
 import { prisma } from '../src/lib/db.js';
-import { createUser } from '../src/lib/users.js';
+import { createUser } from './test-fixtures.js';
 import { register } from '../src/instrumentation.js';
 
 const base = (process.argv[2] || 'http://localhost:3000').replace(/\/+$/, '');
