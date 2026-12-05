@@ -202,3 +202,18 @@ export function roleFor(identity) {
   if (permissions.some((permission) => adminPermissions.includes(permission))) return 'admin';
   return 'employee';
 }
+
+/**
+ * Task feed request with caller-chosen parameters (delta, recent window, history).
+ * Returns { status, data } for any HTTP answer, or { error } when the hub is
+ * unreachable, so callers can fall back to the classic full request.
+ */
+export async function fetchTaskFeed(email, query = {}) {
+  if (!configured()) return { error: 'MacroBex OS is not configured' };
+  try {
+    const search = new URLSearchParams({ email });
+    for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== null && value !== '') search.set(key, String(value));
+    const { ok, status, data } = await call(`/api/ecosystem/tasks?${search.toString()}`, { revalidate: 0 });
+    return { ok, status, data };
+  } catch { return { error: 'MacroBex OS could not be reached' }; }
+}

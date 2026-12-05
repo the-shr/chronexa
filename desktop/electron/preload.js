@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('api', {
     detail: id => invoke('tasks:detail', id),
     list: () => invoke('tasks:list'),
     refresh: () => invoke('tasks:refresh'),
+    loadHistory: () => invoke('tasks:load-history'),
     setStatus: (id, status, details) => invoke('tasks:set-status', { id, status, details }),
     addComment: (id, body) => invoke('tasks:add-comment', { id, body }),
     onChange: (fn) => subscribe('tasks:changed', fn),

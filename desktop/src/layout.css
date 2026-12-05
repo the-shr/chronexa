@@ -273,6 +273,8 @@
 .my-tasks-chevron { color: var(--text-dim); font-size: 18px; }
 .my-tasks-empty { margin: 0; padding: 30px 16px; color: var(--text-dim); font-size: 12px; text-align: center; }
 .my-tasks-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--line); color: var(--text-dim); font-size: 11px; }
+.my-tasks-older { display: flex; justify-content: center; padding: 8px 16px; }
+.my-tasks-older button { border: 1px solid var(--line); border-radius: 7px; padding: 6px 12px; color: var(--text); background: var(--surface-2); cursor: pointer; }
 .my-tasks-pagination > div { display: flex; align-items: center; gap: 8px; }
 .my-tasks-pagination button { border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; color: var(--text); background: var(--surface-2); cursor: pointer; }
 .my-tasks-pagination button:disabled { opacity: .4; cursor: default; }

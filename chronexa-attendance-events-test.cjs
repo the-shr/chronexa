@@ -111,6 +111,8 @@ async function mobileTests() {
   const calls = [];
   const load = vm.runInNewContext(block + '\nload', {
     request: async route => { calls.push(route); return { tasks: [] }; }, setTasks() {}, setPolicy() {},
+    taskSync: { current: { token: null, rv: null, rows: [], fullAt: 0, history: [], cursor: '', exhausted: false, generation: 0 } }, publishTasks() {}, setHistoryMore() {}, Date,
+    applyTaskFeed: require('./desktop/electron/lib/task-delta').applyTaskFeed, appendHistory: require('./desktop/electron/lib/task-delta').appendHistory,
   });
   for (let i = 0; i < 60; i++) await load();
   assert.equal(calls.filter(route => route.includes('attendance')).length, 0, 'Android workspace polling must never fetch attendance');

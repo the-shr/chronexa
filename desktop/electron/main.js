@@ -343,6 +343,7 @@ handle('tasks:list', () => tasks.list());
 handle('window:clear-read-cache', () => admin.clearReadCache());
 handle('tasks:detail', id => tasks.detail(id));
 handle('tasks:refresh', () => tasks.refresh());
+handle('tasks:load-history', () => tasks.loadHistory());
 handle('tasks:set-status', ({ id, status, details }) => tasks.setStatus(id, status, details));
 handle('tasks:add-comment', ({ id, body }) => tasks.addComment(id, body));
 
