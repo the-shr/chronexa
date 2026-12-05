@@ -10,6 +10,29 @@ import MobileCheckIns from './MobileCheckIns.jsx';
 import { checkInState } from '../desktop/src/lib/check-ins.js';
 
 const dhakaDay = value => new Date(new Date(value).getTime() + 21600000).toISOString().slice(0, 10);
+// Selected-day sessions load on demand (paged); older servers send the month inline.
+function ActivityDay({ activity, selectedDay }) {
+  const [state, setState] = useState({ rows: [], next: null, loading: false, error: '' });
+  const paged = Boolean(activity?.sessionsPaged);
+  const hasDay = (activity?.daily || []).some(row => row.date === selectedDay && row.sessionCount);
+  const fetchDay = (cursor, append) => {
+    setState(current => ({ ...current, loading: true, error: '' }));
+    return request(`/api/agent/activity?lean=1&day=${selectedDay}${cursor ? `&cursor=${cursor}` : ''}`)
+      .then(page => setState(current => ({ rows: append ? [...current.rows, ...(page.sessions || [])] : page.sessions || [], next: page.nextCursor ?? null, loading: false, error: '' })))
+      .catch(e => setState(current => ({ ...current, loading: false, error: e.message })));
+  };
+  useEffect(() => {
+    if (!paged || !hasDay) { setState({ rows: [], next: null, loading: false, error: '' }); return undefined; }
+    let live = true;
+    setState({ rows: [], next: null, loading: true, error: '' });
+    request(`/api/agent/activity?lean=1&day=${selectedDay}`)
+      .then(page => { if (live) setState({ rows: page.sessions || [], next: page.nextCursor ?? null, loading: false, error: '' }); })
+      .catch(e => { if (live) setState({ rows: [], next: null, loading: false, error: e.message }); });
+    return () => { live = false; };
+  }, [paged, hasDay, selectedDay, activity?.revision]);
+  const rows = paged ? state.rows : (activity?.sessions || []).filter(row => (row.dutyDate || dhakaDay(row.startedAt)) === selectedDay);
+  return <>{state.loading && !rows.length && <p>Loading sessions…</p>}{state.error && <p className="form-error">{state.error} <button type="button" className="btn" onClick={() => fetchDay(null, false)}>Retry</button></p>}{rows.map(row => <article className="mobile-task" key={row.id}><strong>{row.taskTitle || row.note || 'General work'}</strong><p>{dhakaTime(row.startedAt)} · {humanDuration(row.activeSeconds)}</p></article>)}{paged && state.next && <button type="button" className="btn" disabled={state.loading} onClick={() => fetchDay(state.next, true)}>Load more</button>}</>;
+}
 const dhakaTime = value => new Intl.DateTimeFormat('en-BD', { timeZone: 'Asia/Dhaka', hour: 'numeric', minute: '2-digit' }).format(new Date(value));
 
 function Avatar({ user, large = false }) {
@@ -80,7 +103,7 @@ export default function MobileLayout(props) {
       </section>}
       {tab === 'tasks' && <CheckInGate className="page-gate" locked={!checkin.covered} attendance={attendance} scheduleReady={Boolean(policy?.work)} onCheckIn={recordCheckIn}><TaskScreen tasks={tasks} taskId={taskId} setTaskId={setTaskId} timer={timer} busy={busy} act={act} load={load} setTab={setTab} checkedIn={checkin.covered} /></CheckInGate>}
       {tab === 'checkins' && <MobileCheckIns attendance={attendance} work={policy?.work} onCheckIn={performCheckIn} onRefresh={refreshAttendance} busy={busy} notice={checkInNotice} />}
-      {tab === 'activity' && <section className="mobile-page"><div className="mobile-page-intro"><span className="mobile-eyebrow">YOUR RECORD</span><h1>My activity</h1></div><ActivityHistory daily={activity?.daily || []} targetHours={activity?.dailyTargetHours ?? 0} selectedDay={selectedDay} onSelect={setSelectedDay} /><h2>{selectedDay}</h2>{(activity?.sessions || []).filter(row => (row.dutyDate || dhakaDay(row.startedAt)) === selectedDay).map(row => <article className="mobile-task" key={row.id}><strong>{row.taskTitle || row.note || 'General work'}</strong><p>{dhakaTime(row.startedAt)} · {humanDuration(row.activeSeconds)}</p></article>)}</section>}
+      {tab === 'activity' && <section className="mobile-page"><div className="mobile-page-intro"><span className="mobile-eyebrow">YOUR RECORD</span><h1>My activity</h1></div><ActivityHistory daily={activity?.daily || []} targetHours={activity?.dailyTargetHours ?? 0} selectedDay={selectedDay} onSelect={setSelectedDay} /><h2>{selectedDay}</h2><ActivityDay activity={activity} selectedDay={selectedDay} /></section>}
       {tab === 'team' && canViewEmployees && <div className="mobile-admin-screen"><Suspense fallback={<p>Loading�</p>}><Employees /></Suspense></div>}
       {tab === 'config' && admin && <div className="mobile-admin-screen"><Suspense fallback={<p>Loading�</p>}><Policy /></Suspense></div>}
       {tab === 'profile' && <section className="mobile-page mobile-profile"><div className="mobile-profile-card"><Avatar user={account.user} large /><h1>{account.user?.name || 'Your profile'}</h1><p>{account.user?.email}</p><span>{account.user?.role || 'Team member'}</span></div><h2>Settings</h2><label className="mobile-toggle">Floating timer<input type="checkbox" checked={floating} onChange={event => act(async () => { const result = await native('floating', { enabled: event.target.checked }); setFloating(result.floating !== false); await refresh(); })} /></label>{floating && timer.floatingPermissionGranted === false && <button className="mobile-menu-row" onClick={() => act(async () => { await native('floating', { enabled: true }); await refresh(); })}><span>Allow display over other apps</span><span aria-hidden="true">›</span></button>}<label className="mobile-toggle">Auto update<input type="checkbox" checked={auto} onChange={event => { setAuto(event.target.checked); localStorage.setItem('autoUpdate', event.target.checked); }} /></label><button className="mobile-menu-row" onClick={checkUpdate}><span>Check for updates</span><span aria-hidden="true">›</span></button><p className="mobile-version">Chronexa {account.version} · Android</p><button className="btn" disabled={busy || timer.running} onClick={() => act(async () => { await native('sync'); await native('logout'); setAccount({ ...account, signedIn: false, user: null }); setTasks([]); setActivity(null); setTimer({}); })}>Sign out</button></section>}

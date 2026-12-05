@@ -74,7 +74,9 @@ contextBridge.exposeInMainWorld('api', {
   admin: {
     previewRoles: () => invoke('admin:preview-roles'),
     employees: (period) => invoke('admin:employees', period),
-    employee: (id, month) => invoke('admin:employee', { id, month }),
+    employee: (id, month, known) => invoke('admin:employee', { id, month, known }),
+    employeeDay: (id, day, cursor) => invoke('admin:employeeDay', { id, day, cursor }),
+    diagnostics: (id) => invoke('admin:diagnostics', id),
     avatar: (id) => invoke('admin:avatar', id),
     screenshots: (query) => invoke('admin:screenshots', query),
     recordings: (query) => invoke('admin:recordings', query),

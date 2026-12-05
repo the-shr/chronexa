@@ -3,6 +3,7 @@ const COMPONENTS = ['app','policy','screenshots','recording','sync','screenshotU
 let metrics={}, store=null, runtime=null, timer=null, running=false, owner=null, policyFingerprint=null;
 function code(error) {
   const text=String(error?.message || error || '').toLowerCase();
+  if (/recovered damaged local data/.test(text)) return 'LOCAL_DATA_RECOVERED';
   if (/renderer crashed/.test(text)) return 'RENDERER_CRASHED';
   if (/401|session.*expired|not signed in/.test(text)) return 'SIGNED_OUT';
   if (/426|update chronexa/.test(text)) return 'UPDATE_REQUIRED';

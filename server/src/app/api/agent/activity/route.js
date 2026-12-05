@@ -1,5 +1,6 @@
 import { deviceFromRequest } from '@/lib/auth.js';
 import { employeeDetail } from '@/lib/overview.js';
+import { detailOptions } from '@/lib/client-features.js';
 import { todayForDevice } from '@/lib/today.js';
 export const dynamic = 'force-dynamic';
 export async function GET(request) {
@@ -10,5 +11,7 @@ export async function GET(request) {
   if (query.get('scope') === 'today') {
     return Response.json(await todayForDevice(device), { headers });
   }
-  return Response.json(await employeeDetail(device.userId, { month: query.get('month') || undefined }), { headers });
+  const { options } = detailOptions(request);
+  const detail = await employeeDetail(device.userId, options);
+  return Response.json(detail, { status: detail.error === 'Choose a valid day' ? 400 : 200, headers });
 }

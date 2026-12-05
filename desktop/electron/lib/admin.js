@@ -61,7 +61,10 @@ module.exports = {
     if (!actor?.isSuperAdmin && !(actor?.roleKeys || []).includes('SUPER_ADMIN')) throw new Error('Super Admin only.');
     return request('GET', null, '/api/agent/admin/preview-roles');
   },
-  employee(id, month) { return request('GET', null, `/api/agent/admin/employees/${encodeURIComponent(id)}${month ? `?month=${encodeURIComponent(month)}` : ''}`); },
+  // Month summary only (no sessions, no diagnostics). `known` is the client's cached revision.
+  employee(id, month, known) { return request('GET', null, `/api/agent/admin/employees/${encodeURIComponent(id)}?lean=1&summary=1${month ? `&month=${encodeURIComponent(month)}` : ''}${known ? `&known=${encodeURIComponent(known)}` : ''}`); },
+  employeeDay(id, day, cursor) { return request('GET', null, `/api/agent/admin/employees/${encodeURIComponent(id)}?lean=1&day=${encodeURIComponent(day)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`); },
+  diagnostics(id) { return request('GET', null, `/api/agent/admin/employees/${encodeURIComponent(id)}/diagnostics`); },
   async avatar(id) {
     if (!auth.isSignedIn() || !canView()) throw new Error('Employee access required.');
     const key = `${auth.get().user?.id || auth.get().user?.email}:${String(id || '')}`;

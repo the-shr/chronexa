@@ -355,6 +355,9 @@ function mockAdmin() {
       };
     },
 
+    diagnostics: async (id) => { const { policyFingerprint, diagnostics } = await mockAdmin().employee(id); return { policyFingerprint, diagnostics }; },
+    employeeDay: async (id, day) => { const { sessions } = await mockAdmin().employee(id); const rows = sessions.filter((row) => row.startedAt.slice(0, 10) === day); return { day, total: rows.length, nextCursor: null, sessions: rows }; },
+
     tasks: async ({ userId = '', status = 'all' } = {}) => ({
       tasks: mockAdminTasks.filter(
         (t) => (!userId || t.userId === userId) && (status === 'all' || t.status === status),
