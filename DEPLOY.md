@@ -153,7 +153,7 @@ Version, download URL, checksum, release notes URL and short notes are discovere
 
 Keep `DESKTOP_UPDATE_REQUIRED=true` to enforce the latest release, or `false` for optional updates. This is the only remaining organisation update-policy switch; it does not need changing for each release.
 
-The public manifest endpoint is `/api/agent/version`. Protected agent endpoints use the same discovered minimum version. The desktop persists a required update lock across restarts/network failures and blocks work and tracking until installation. Settings contains Auto update On/Off (default On); Off keeps optional installations manual and cannot bypass mandatory updates. Desktop update checks run at startup and every five minutes; release metadata is cached briefly on the server.
+The public manifest endpoint is `/api/agent/version`. Protected agent endpoints use the same discovered minimum version. The desktop persists a required update lock across restarts/network failures and blocks work and tracking until installation. Settings contains Auto update On/Off (default On); Off keeps optional installations manual and cannot bypass mandatory updates. Desktop update checks run at startup and every 60 minutes; release metadata is cached briefly on the server.
 
 To publish another stable version, update `desktop/package.json` and its lockfile version, optionally edit `desktop/update-notes.txt`, then push the matching `v<version>` tag. The workflow handles the installer and metadata; no Vercel environment edit is needed.
 

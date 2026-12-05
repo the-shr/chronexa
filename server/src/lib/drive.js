@@ -140,17 +140,6 @@ export async function getFileStream(id, range = null) {
   return response;
 }
 
-/** A short-lived link an admin can open. Drive itself enforces access. */
-export async function fileLink(id) {
-  const token = await accessToken();
-  const res = await fetch(`${FILES_URL}/${encodeURIComponent(id)}?fields=id,webViewLink`, {
-    headers: { authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) return null;
-  const json = await res.json().catch(() => ({}));
-  return json.webViewLink || null;
-}
-
 /* -------------------------------- delete -------------------------------- */
 
 /** Removes a file. A file that is already gone is not an error. */

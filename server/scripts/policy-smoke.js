@@ -7,7 +7,7 @@
  * Creates and removes its own accounts, and restores the org policy it changes.
  */
 import { prisma } from '../src/lib/db.js';
-import { createUser } from '../src/lib/users.js';
+import { createUser } from './test-fixtures.js';
 import { getPolicy, updatePolicy, setUserOverride, effectivePolicy, estimateDailyBytes } from '../src/lib/policy.js';
 
 const base = (process.argv[2] || 'http://localhost:3000').replace(/\/+$/, '');

@@ -9,7 +9,6 @@ import { isProjectManager, canViewEmployeeTracking, managerCanView } from './tra
 import { fetchTeamProfiles } from './bmos.js';
 
 const COOKIE = 'tt_admin';
-const SESSION_DAYS = 7;
 
 export function isChronexaAdmin(user) {
   if (!user?.active) return false;
@@ -66,12 +65,6 @@ function secret() {
   return value;
 }
 
-function sign(payload) {
-  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const mac = crypto.createHmac('sha256', secret()).update(body).digest('base64url');
-  return `${body}.${mac}`;
-}
-
 function unsign(value) {
   const [body, mac] = String(value || '').split('.');
   if (!body || !mac) return null;
@@ -85,22 +78,6 @@ function unsign(value) {
   } catch {
     return null;
   }
-}
-
-export async function createAdminSession(user) {
-  const store = await cookies();
-  store.set(COOKIE, sign({ sub: user.id, exp: Date.now() + SESSION_DAYS * 86400000 }), {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    path: '/',
-    maxAge: SESSION_DAYS * 86400,
-  });
-}
-
-export async function destroyAdminSession() {
-  const store = await cookies();
-  store.delete(COOKIE);
 }
 
 /** Current signed-in admin, or null. */

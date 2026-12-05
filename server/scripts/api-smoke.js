@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 
 import { prisma } from '../src/lib/db.js';
-import { createUser } from '../src/lib/users.js';
+import { createUser } from './test-fixtures.js';
 import { removeScreenshot } from '../src/lib/storage.js';
 
 const base = (process.argv[2] || 'http://localhost:3000').replace(/\/+$/, '');
