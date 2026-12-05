@@ -15,8 +15,8 @@ let rows = [
   mk('e', '2026-11-03T05:00:00Z', 100, 0), mk('f', '2026-10-30T04:00:00Z', 7000, 0), mk('g', '2026-11-03T06:00:00Z', 500, 5),
 ];
 const calls = { findMany: [], aggregate: 0, device: 0, fetchTasks: 0 };
-const inWindow = (r, w) => r.userId === undefined && (!w.startedAt || ((!w.startedAt.gte || r.startedAt >= w.startedAt.gte) && (!w.startedAt.lt || r.startedAt < w.startedAt.lt)));
-const pick = (r, select) => select ? Object.fromEntries(Object.keys(select).map(k => [k, r[k]])) : r;
+const inWindow = (r, w) => w.OR ? w.OR.some(c => inWindow(r, c)) : r.userId === undefined && (!w.startedAt || ((!w.startedAt.gte || r.startedAt >= w.startedAt.gte) && (!w.startedAt.lt || r.startedAt < w.startedAt.lt)));
+const pick = (r, select) => select ? Object.fromEntries(Object.keys(select).map(k => [k, k === 'userId' ? 'emp' : r[k]])) : r;
 const prisma = {
   user: { findUnique: async () => ({ id: 'emp', name: 'Emp', email: 'emp@example.com', role: 'employee', active: true, avatarPath: null, createdAt: at('2026-01-01T00:00:00Z') }) },
   workSession: {
@@ -28,7 +28,7 @@ const prisma = {
 let policyVersion = 'v1';
 const effectivePolicy = async () => ({ version: policyVersion, idle: { countIdleAsWork: true }, work: { segments: [{ start: '09:00', end: '17:00' }], dailyTargetHours: 8, workDays: '1,2,3,4,5' } });
 const fetchTasks = async () => { calls.fetchTasks++; return [{ id: 'ext1', title: 'Hub task' }]; };
-const source = read('server/src/lib/overview.js').replace("const { fetchTasks } = await import('./bmos.js');", '');
+const source = read('server/src/lib/daily-totals.js') + '\n' + read('server/src/lib/overview.js').replace("const { fetchTasks } = await import('./bmos.js');", '');
 const { employeeDetail } = load(source, 'employeeDetail', { prisma, effectivePolicy, dutyDayFor, fetchTasks });
 const features = load(read('server/src/lib/update-version.js') + '\n' + read('server/src/lib/client-features.js'), 'isLeanClient, detailOptions, LEAN_CLIENT_VERSION', {});
 const { sanitizeDiagnostics } = load(read('server/src/lib/diagnostics.js'), 'sanitizeDiagnostics', {});

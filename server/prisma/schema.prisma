@@ -47,6 +47,7 @@ model User {
 
   devices     Device[]
   sessions    WorkSession[]
+  dailyTotals DailyTotal[]
   screenshots Screenshot[]
   recordings  Recording[]
   tasks       Task[]        @relation("AssignedTasks")
@@ -94,6 +95,23 @@ model WorkSession {
   @@index([userId, startedAt])
   @@index([startedAt])
   @@index([updatedAt])
+}
+
+// Stored totals for CLOSED past duty days (see src/lib/daily-totals.js). A cache
+// of WorkSession: rows are deleted on every session write and ignored when
+// scheduleKey differs from the schedule currently in force.
+model DailyTotal {
+  userId        String
+  dutyDate      String // YYYY-MM-DD, Asia/Dhaka duty day
+  activeSeconds Int      @default(0)
+  idleSeconds   Int      @default(0)
+  sessionCount  Int      @default(0)
+  scheduleKey   String
+  computedAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, dutyDate])
 }
 
 model Task {

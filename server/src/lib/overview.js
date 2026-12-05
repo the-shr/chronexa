@@ -8,6 +8,7 @@ import { effectivePolicy } from './policy.js';
 import { removeScreenshot } from './storage.js';
 import { deleteFile as deleteDriveFile } from './drive.js';
 import { dutyDayFor } from './duty-day.js';
+import { dutyTotals } from './daily-totals.js';
 import { createHash } from 'node:crypto';
 
 const DAY = 86400000;
@@ -103,27 +104,39 @@ export async function employeeDetail(userId, { month = new Date(Date.now() + 216
     };
   }
 
-  let sessions;
+  let sessions = [];
   let revision = null;
+  let daily;
+  let totals;
   if (summary) {
     const stats = await prisma.workSession.aggregate({ where: window, _count: { _all: true }, _max: { updatedAt: true }, _sum: { activeSeconds: true, idleSeconds: true } });
     revision = createHash('sha256').update([selectedMonth, stats._count?._all || 0, stats._max?.updatedAt ? new Date(stats._max.updatedAt).toISOString() : '', stats._sum?.activeSeconds || 0, stats._sum?.idleSeconds || 0, policy.version || '', countIdle ? 1 : 0].join('|')).digest('hex');
     if (known && known === revision) return { notModified: true, month: selectedMonth, revision };
-    sessions = await prisma.workSession.findMany({ where: window, orderBy: { startedAt: 'desc' }, select: { id: true, startedAt: true, activeSeconds: true, idleSeconds: true } });
+    // Closed past days come from stored duty-day totals; recent days are live.
+    const lastDay = new Date(until.getTime() - DAY + 21600000).toISOString().slice(0, 10);
+    const perDay = (await dutyTotals({ users: [{ id: user.id, work: policy.work }], from: `${selectedMonth}-01`, to: lastDay })).get(user.id);
+    daily = [...perDay.entries()].filter(([date, row]) => row.sessionCount > 0 && date.startsWith(selectedMonth)).sort((a, b) => (a[0] < b[0] ? 1 : -1))
+      .map(([date, row]) => ({ date, activeSeconds: row.activeSeconds, idleSeconds: row.idleSeconds, workSeconds: row.activeSeconds + (countIdle ? row.idleSeconds : 0), sessionCount: row.sessionCount }));
+    totals = { activeSeconds: 0, idleSeconds: 0, workSeconds: 0, sessions: 0 };
+    for (const row of daily) { totals.activeSeconds += row.activeSeconds; totals.idleSeconds += row.idleSeconds; totals.workSeconds += row.workSeconds; totals.sessions += row.sessionCount; }
   } else {
     sessions = await prisma.workSession.findMany({ where: window, orderBy: { startedAt: 'desc' }, select: SESSION_FIELDS });
   }
 
-  const monthSessions = sessions.filter(session => dutyDayFor(session.startedAt, policy.work).startsWith(selectedMonth));
-  const groups = new Map();
-  for (const session of monthSessions) {
-    const date = dutyDayFor(session.startedAt, policy.work);
-    if (!groups.has(date)) groups.set(date, summary ? { date, activeSeconds: 0, idleSeconds: 0, workSeconds: 0, sessionCount: 0 } : { date, activeSeconds: 0, idleSeconds: 0, workSeconds: 0, sessionIds: [] });
-    const group = groups.get(date);
-    group.activeSeconds += session.activeSeconds;
-    group.idleSeconds += session.idleSeconds;
-    group.workSeconds += session.activeSeconds + (countIdle ? session.idleSeconds : 0);
-    if (summary) group.sessionCount += 1; else group.sessionIds.push(session.id);
+  const monthSessions = summary ? [] : sessions.filter(session => dutyDayFor(session.startedAt, policy.work).startsWith(selectedMonth));
+  if (!summary) {
+    const groups = new Map();
+    for (const session of monthSessions) {
+      const date = dutyDayFor(session.startedAt, policy.work);
+      if (!groups.has(date)) groups.set(date, { date, activeSeconds: 0, idleSeconds: 0, workSeconds: 0, sessionIds: [] });
+      const group = groups.get(date);
+      group.activeSeconds += session.activeSeconds;
+      group.idleSeconds += session.idleSeconds;
+      group.workSeconds += session.activeSeconds + (countIdle ? session.idleSeconds : 0);
+      group.sessionIds.push(session.id);
+    }
+    daily = [...groups.values()];
+    totals = { activeSeconds: monthSessions.reduce((sum, row) => sum + row.activeSeconds, 0), idleSeconds: monthSessions.reduce((sum, row) => sum + row.idleSeconds, 0), workSeconds: monthSessions.reduce((sum, row) => sum + row.activeSeconds + (countIdle ? row.idleSeconds : 0), 0), sessions: monthSessions.length };
   }
   const titles = summary ? new Map() : await hubTitlesFor(user, monthSessions);
   return {
@@ -132,8 +145,8 @@ export async function employeeDetail(userId, { month = new Date(Date.now() + 216
     countIdleAsWork: countIdle,
     dailyTargetHours: policy.work.dailyTargetHours,
     workDays: policy.work.workDays,
-    daily: [...groups.values()],
-    totals: { activeSeconds: monthSessions.reduce((sum, row) => sum + row.activeSeconds, 0), idleSeconds: monthSessions.reduce((sum, row) => sum + row.idleSeconds, 0), workSeconds: monthSessions.reduce((sum, row) => sum + row.activeSeconds + (countIdle ? row.idleSeconds : 0), 0), sessions: monthSessions.length },
+    daily,
+    totals,
     user: {
       id: user.id,
       name: user.name,
