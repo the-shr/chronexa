@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { prisma } from './db.js';
 import { syncTaskSession } from './bmos.js';
+import { invalidateDailyTotals } from './daily-totals.js';
 
 const MAX_SESSION_SECONDS = 24 * 3600;
 
@@ -73,6 +74,10 @@ export async function ingestSession(device, body) {
       throw error;
     }
   }
+
+  // Stored daily totals are a cache of this row: drop the old and the new duty
+  // days after the write (also on an identical retry, which heals a failed drop).
+  await invalidateDailyTotals(device.userId, [existing?.startedAt, data.startedAt]);
 
   if (data.externalTaskId && data.endedAt) {
     const mirrorHash = createHash('sha256').update(JSON.stringify([session.id, data.externalTaskId, data.startedAt, data.endedAt, data.activeSeconds, data.stopReason])).digest('hex');

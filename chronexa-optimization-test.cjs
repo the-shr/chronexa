@@ -80,9 +80,9 @@ async function retentionTests() {
   console.log('PASS: screenshot and video deletion failures retain references without looping on the failed row');
 }
 async function sessionTests() {
-  let row = null, writes = 0, mirrors = 0, failMirror = false, race = false;
+  const invalidations = []; let row = null, writes = 0, mirrors = 0, failMirror = false, race = false;
   const api = vm.runInNewContext(plain('server/src/lib/session-ingest.js') + '\ningestSession', {
-    Date: Clock, Response, createHash: require('node:crypto').createHash,
+    Date: Clock, Response, createHash: require('node:crypto').createHash, invalidateDailyTotals: async (...args) => { invalidations.push(args); },
     prisma: { workSession: { findUnique: async () => row, upsert: async ({ where, create, update }) => {
       assert.equal(where.userId, create.userId, 'The write must enforce ownership');
       if (race) { row = { ...create, userId: 'other' }; throw Object.assign(new Error('Unique id conflict'), { code: 'P2002' }); }

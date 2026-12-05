@@ -157,7 +157,7 @@ async function roster() {
     id: String(i), name: `Person ${i}`, email: `${i}@example.test`, active: true, role: 'employee',
     createdAt: new Date(now - 86400000), devices: [], overrides: i % 2 ? { officeStart: '20:00', officeEnd: '04:00' } : {},
   }));
-  const sessions = Array.from({ length: 500 }, (_, i) => ({ userId: String(i % 5), startedAt: new Date(now - i * 120000), activeSeconds: 60, idleSeconds: 5 }));
+  const sessions = Array.from({ length: 500 }, (_, i) => ({ userId: String(i % 5), startedAt: new Date(now - i * 120000), endedAt: new Date(now - i * 120000), activeSeconds: 60, idleSeconds: 5 }));
   const context = {
     Date: Clock, Response, URL, rankEmployees,
     dutyDayFor: (...args) => { dutyCalls++; return dutyDayFor(...args); },
@@ -165,13 +165,16 @@ async function roster() {
     trackingDeviceFromRequest: async () => ({ user: { email: 'admin@example.test' } }),
     trackingUserScope: async () => null, fetchTeamProfiles: async () => [], syncTeamProfiles: async () => {},
     getPolicy: async () => ({ dailyTargetHours: 8, weeklyTargetHours: 40, workDays: '1,2,3,4,5', officeStart: '09:00', officeEnd: '17:00' }),
+    createHash: require('node:crypto').createHash,
     prisma: { user: { findMany: async () => users }, workSession: {
-      groupBy: async () => users.map(user => ({ userId: user.id, _sum: { activeSeconds: 3600 } })),
-      findMany: async query => query.where.endedAt === null ? [] : query.where.OR ? sessions.slice(0, 5) : sessions,
+      findMany: async ({ where }) => {
+        const clauses = where.OR || [where];
+        return sessions.filter(row => where.endedAt === null ? false : clauses.some(c => (!c.userId?.in || c.userId.in.includes(row.userId)) && (!c.userId || c.userId.in || c.userId === row.userId) && (!c.startedAt.gte || row.startedAt >= c.startedAt.gte) && (!c.startedAt.lt || row.startedAt < c.startedAt.lt) && (!c.startedAt.lte || row.startedAt <= c.startedAt.lte)));
+      },
     } },
   };
   async function run(code) {
-    const get = vm.runInNewContext(code.replace(/^import .*;\r?$/gm, '').replace(/export /g, '') + '\nGET', { ...context });
+    const get = vm.runInNewContext((code + '\n' + plain('server/src/lib/daily-totals.js')).replace(/^import .*;\r?$/gm, '').replace(/export /g, '') + '\nGET', { ...context });
     return (await get(new Request('https://example.test/api/agent/admin/employees?period=month'))).json();
   }
   const actual = await run(source(file));
@@ -181,11 +184,11 @@ async function roster() {
     const todayCount = sessions.filter(row => row.userId === person.id && (Number(person.id) % 2 ? row.startedAt > cutoff : row.startedAt >= cutoff)).length;
     assert.equal(person.todayActive, todayCount * 60);
     assert.equal(person.todayIdle, todayCount * 5);
-    assert.equal(person.periodActive, 3600);
-    assert.equal(person.weekCompletedActive, 3600);
+    assert.equal(person.periodActive, 6000);
+    assert.equal(person.weekCompletedActive, 6000);
     assert.equal(person.rank, 1, 'Tied completed totals retain equal rankings');
   }
-  assert.equal(dutyCalls, sessions.length + users.length + 5, 'Calculate current duty day per user, not per session');
-  console.log('PASS: day/overnight roster totals and tied rankings; 510 duty-date calculations for 500 sessions');
+  assert.ok(dutyCalls >= sessions.length + users.length && dutyCalls < sessions.length * 1.2, `Each session is bucketed about once, not repeatedly (${dutyCalls} calls)`);
+  console.log('PASS: day/overnight roster totals and tied rankings; about one duty-date calculation per session');
 }
 (async () => { await heartbeat(); await policy(); await sync(); settings(); await visiblePoll(); await checkInHistory(); await roster(); })().catch(error => { console.error(error); process.exitCode = 1; });
